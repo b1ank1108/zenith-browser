@@ -109,16 +109,7 @@ fn transformRectImpl(
         return raw_rect;
     }
 
-    // Undo horizontal translateX already folded into layout.boxOrigin so px
-    // translations are never double-applied and invalid/non-transformable
-    // inline transforms don't shift the box.
-    const box_tx = appliedTranslateX(box, owner, frame);
-    const untransformed: DOMRect.Data = .{
-        .x = raw_rect.x - box_tx,
-        .y = raw_rect.y,
-        .width = raw_rect.width,
-        .height = raw_rect.height,
-    };
+    const untransformed = stripLayoutFoldedTranslateX(box, raw_rect, owner, frame);
 
     var quad = rectToQuad(untransformed);
     var acc = DOMMatrixReadOnly.identity();
@@ -198,19 +189,26 @@ fn transformRectImpl(
     return quadBounds(quad);
 }
 
+fn stripLayoutFoldedTranslateX(box: *Element, raw_rect: DOMRect.Data, owner: *Frame, frame: *Frame) DOMRect.Data {
+    return .{
+        .x = raw_rect.x - layoutFoldedTranslateX(box, owner, frame),
+        .y = raw_rect.y,
+        .width = raw_rect.width,
+        .height = raw_rect.height,
+    };
+}
+
 fn untransformedBoxRect(el: *Element, owner: *Frame, frame: *Frame) DOMRect.Data {
     const origin = el.clientOrigin(frame);
     return .{
-        .x = origin.x - appliedTranslateX(el, owner, frame),
+        .x = origin.x - layoutFoldedTranslateX(el, owner, frame),
         .y = origin.y,
         .width = el.boxAxis(frame, .width),
         .height = el.boxAxis(frame, .height),
     };
 }
 
-/// Exact sum of inline translateX values that Element.horizontalPosition /
-/// layout.boxOrigin added to `el`'s horizontal coordinate.
-fn appliedTranslateX(el: *Element, owner: *Frame, frame: *Frame) f64 {
+fn layoutFoldedTranslateX(el: *Element, owner: *Frame, frame: *Frame) f64 {
     var tx: f64 = 0;
     var current: ?*Node = el.asNode();
     while (current) |node| {
@@ -427,7 +425,6 @@ fn parseOrigin(raw: []const u8, allow_z: bool, box_w: f64, box_h: f64, ctx: Leng
     const t0_vert_only = std.ascii.eqlIgnoreCase(hx, "top") or std.ascii.eqlIgnoreCase(hx, "bottom");
     const t1_horiz_only = std.ascii.eqlIgnoreCase(vy, "left") or std.ascii.eqlIgnoreCase(vy, "right");
     if (t0_vert_only or t1_horiz_only) {
-        // Swapped keyword order is only valid when both tokens are keywords.
         if (!isOriginKeyword(hx) or !isOriginKeyword(vy)) return null;
         const tmp = hx;
         hx = vy;
@@ -822,8 +819,10 @@ fn projectQuad(quad: [4]Vec4, m: Mat4) ?[4]Vec4 {
         return out;
     }
 
-    // Partially behind projection plane: clip polygon against w = eps and
-    // collapse its 2D bounding quad.
+    return clipQuadAgainstNearPlaneBounds(raw, eps);
+}
+
+fn clipQuadAgainstNearPlaneBounds(raw: [4]Vec4, eps: f64) ?[4]Vec4 {
     var min_x: f64 = std.math.inf(f64);
     var max_x: f64 = -std.math.inf(f64);
     var min_y: f64 = std.math.inf(f64);
@@ -918,7 +917,6 @@ test "zenith.transform_rect: 2D rotate/scale/skew compound transform bounding bo
         \\    return el;
         \\  };
         \\
-        \\  // 100x100 rotated 45deg around default 50% 50% center (150, 100)
         \\  const sq = document.createElement('div');
         \\  sq.style.cssText = 'position:absolute;left:100px;top:50px;width:100px;height:100px;transform:rotate(45deg)';
         \\  document.body.appendChild(sq);
@@ -929,12 +927,10 @@ test "zenith.transform_rect: 2D rotate/scale/skew compound transform bounding bo
         \\  if (!close(r45.x, 150 - want45 / 2) || !close(r45.y, 100 - want45 / 2)) return 'BAD_45_XY:' + r45.x + ',' + r45.y;
         \\  if (!close(cr45.width, r45.width) || !close(cr45.x, r45.x)) return 'BAD_CR45';
         \\
-        \\  // 100x60 rotated 90deg -> 60x100 centered at (150, 80)
         \\  const r90 = make('transform:rotate(90deg)').getBoundingClientRect();
         \\  if (!close(r90.width, 60) || !close(r90.height, 100)) return 'BAD_90:' + r90.width + ',' + r90.height;
         \\  if (!close(r90.x, 120) || !close(r90.y, 30)) return 'BAD_90_XY:' + r90.x + ',' + r90.y;
         \\
-        \\  // Multi-angle units: 30deg, 0.25turn, rad, grad
         \\  const r30 = make('transform:rotate(30deg)').getBoundingClientRect();
         \\  const c30 = Math.cos(Math.PI / 6), s30 = Math.sin(Math.PI / 6);
         \\  if (!close(r30.width, 100 * c30 + 60 * s30) || !close(r30.height, 100 * s30 + 60 * c30)) return 'BAD_30';
@@ -945,12 +941,9 @@ test "zenith.transform_rect: 2D rotate/scale/skew compound transform bounding bo
         \\  const rRad = make('transform:rotate(1.5707963267948966rad)').getBoundingClientRect();
         \\  if (!close(rRad.width, 60) || !close(rRad.height, 100)) return 'BAD_RAD';
         \\
-        \\  // Compound: scale(1.1) skewX(10deg) rotate(45deg) on 100x60 centered at (150, 80)
-        \\  // Analytical corners: M = S(1.1) * SkewX(10deg) * R(45deg)
         \\  const cmp = make('transform:scale(1.1) skewX(10deg) rotate(45deg)').getBoundingClientRect();
         \\  const t10 = Math.tan(10 * Math.PI / 180);
         \\  const cs = Math.SQRT1_2;
-        \\  // col0 = 1.1 * [cs + t10*cs, cs], col1 = 1.1 * [-cs + t10*cs, cs]
         \\  const m11 = 1.1 * (cs + t10 * cs), m12 = 1.1 * cs;
         \\  const m21 = 1.1 * (-cs + t10 * cs), m22 = 1.1 * cs;
         \\  const wantCmpW = Math.abs(m11) * 100 + Math.abs(m21) * 60;
@@ -959,13 +952,11 @@ test "zenith.transform_rect: 2D rotate/scale/skew compound transform bounding bo
         \\    return 'BAD_CMP:' + cmp.width + '!=' + wantCmpW + ',' + cmp.height + '!=' + wantCmpH;
         \\  }
         \\
-        \\  // Negative scale & zero scale
         \\  const neg = make('transform-origin:0 0;transform:scale(-1, 2)').getBoundingClientRect();
         \\  if (!close(neg.x, 0) || !close(neg.width, 100) || !close(neg.y, 50) || !close(neg.height, 120)) return 'BAD_NEG';
         \\  const zero = make('transform:scale(0)').getBoundingClientRect();
         \\  if (!close(zero.x, 150) || !close(zero.y, 80) || !close(zero.width, 0) || !close(zero.height, 0)) return 'BAD_ZERO';
         \\
-        \\  // SkewY
         \\  const skY = make('transform-origin:0 0;transform:skewY(45deg)').getBoundingClientRect();
         \\  if (!close(skY.width, 100) || !close(skY.height, 160)) return 'BAD_SKEWY:' + skY.width + ',' + skY.height;
         \\
@@ -991,18 +982,15 @@ test "zenith.transform_rect: translate units, calc, and no translateX double-app
         \\  parent.appendChild(child);
         \\  document.body.appendChild(parent);
         \\
-        \\  // Must NOT double-apply translateX (40 + 30 = 70 for parent; 40 + 30 + 10 + 20 = 100 for child)
         \\  const pr = parent.getBoundingClientRect();
         \\  const cr = child.getBoundingClientRect();
         \\  if (!close(pr.x, 70) || !close(pr.y, 20)) return 'BAD_PARENT_TX:' + pr.x + ',' + pr.y;
         \\  if (!close(cr.x, 100) || !close(cr.y, 35)) return 'BAD_CHILD_TX:' + cr.x + ',' + cr.y;
         \\
-        \\  // Percentage translate resolves against element's own border box
         \\  child.style.transform = 'translate(50%, -25%)';
         \\  const pct = child.getBoundingClientRect();
         \\  if (!close(pct.x, 40 + 30 + 10 + 40) || !close(pct.y, 20 + 15 - 10)) return 'BAD_PCT:' + pct.x + ',' + pct.y;
         \\
-        \\  // calc() and translate3d
         \\  child.style.transform = 'translate3d(calc(50% - 10px), 12px, 0)';
         \\  const calcR = child.getBoundingClientRect();
         \\  if (!close(calcR.x, 40 + 30 + 10 + 30) || !close(calcR.y, 20 + 15 + 12)) return 'BAD_CALC:' + calcR.x + ',' + calcR.y;
@@ -1029,25 +1017,20 @@ test "zenith.transform_rect: transform-origin, matrix3d, 3D rotations, perspecti
         \\    return d;
         \\  };
         \\
-        \\  // transform-origin: top left (swapped keyword order) + scale(2) -> anchored at (100, 100)
         \\  const tl = mk('transform-origin:top left;transform:scale(2)').getBoundingClientRect();
         \\  if (!close(tl.x, 100) || !close(tl.y, 100) || !close(tl.width, 160) || !close(tl.height, 80)) return 'BAD_TL';
         \\
-        \\  // transform-origin: right bottom -> anchored at (180, 140), scaled 2x -> x=20, y=60
         \\  const rb = mk('transform-origin:right bottom;transform:scale(2)').getBoundingClientRect();
         \\  if (!close(rb.x, 20) || !close(rb.y, 60) || !close(rb.width, 160) || !close(rb.height, 80)) return 'BAD_RB:' + rb.x + ',' + rb.y;
         \\
-        \\  // transform-origin: 25% 75% -> (120, 130), scale(2) -> x=80, y=70
         \\  const p25 = mk('transform-origin:25% 75%;transform:scale(2)').getBoundingClientRect();
         \\  if (!close(p25.x, 80) || !close(p25.y, 70)) return 'BAD_P25:' + p25.x + ',' + p25.y;
         \\
-        \\  // matrix() and matrix3d()
         \\  const m2d = mk('transform-origin:0 0;transform:matrix(2, 0, 0, 3, 10, -5)').getBoundingClientRect();
         \\  if (!close(m2d.x, 110) || !close(m2d.y, 95) || !close(m2d.width, 160) || !close(m2d.height, 120)) return 'BAD_MAT2D';
         \\  const m3d = mk('transform-origin:0 0;transform:matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 15,25,0,1)').getBoundingClientRect();
         \\  if (!close(m3d.x, 115) || !close(m3d.y, 125) || !close(m3d.width, 80) || !close(m3d.height, 40)) return 'BAD_MAT3D';
         \\
-        \\  // 3D rotation without perspective: rotateY(60deg) shrinks width by cos(60deg) = 0.5
         \\  const ry = mk('transform:rotateY(60deg)').getBoundingClientRect();
         \\  if (!close(ry.width, 40) || !close(ry.height, 40) || !close(ry.x, 120)) return 'BAD_RY:' + ry.width + ',' + ry.x;
         \\  const rx = mk('transform:rotateX(90deg)').getBoundingClientRect();
@@ -1055,11 +1038,9 @@ test "zenith.transform_rect: transform-origin, matrix3d, 3D rotations, perspecti
         \\  const r3d = mk('transform:rotate3d(0, 0, 1, 90deg)').getBoundingClientRect();
         \\  if (!close(r3d.width, 40) || !close(r3d.height, 80)) return 'BAD_R3D';
         \\
-        \\  // perspective(200px) translateZ(100px) -> scale factor 200 / (200 - 100) = 2x
         \\  const persp = mk('transform:perspective(200px) translateZ(100px)').getBoundingClientRect();
         \\  if (!close(persp.width, 160) || !close(persp.height, 80)) return 'BAD_PERSP:' + persp.width + ',' + persp.height;
         \\
-        \\  // Ancestor CSS perspective + perspective-origin applied to child translateZ
         \\  const pStage = document.createElement('div');
         \\  pStage.style.cssText = 'position:absolute;left:0;top:0;width:200px;height:200px;perspective:200px;perspective-origin:0 0';
         \\  const pItem = document.createElement('div');
@@ -1071,23 +1052,19 @@ test "zenith.transform_rect: transform-origin, matrix3d, 3D rotations, perspecti
         \\    return 'BAD_ANC_PERSP:' + [pir.x, pir.y, pir.width, pir.height].join(',');
         \\  }
         \\
-        \\  // Individual transform properties: translate -> rotate -> scale -> transform
         \\  const indiv = mk('transform-origin:0 0;translate:10px 20px;rotate:90deg;scale:2 1').getBoundingClientRect();
         \\  if (!close(indiv.x, 70) || !close(indiv.y, 120) || !close(indiv.width, 40) || !close(indiv.height, 160)) {
         \\    return 'BAD_INDIV:' + [indiv.x, indiv.y, indiv.width, indiv.height].join(',');
         \\  }
         \\
-        \\  // Flat vs preserve-3d parent/child 3D rotation cancellation
         \\  const flatP = document.createElement('div');
         \\  flatP.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:100px;transform:rotateY(60deg)';
         \\  const flatC = document.createElement('div');
         \\  flatC.style.cssText = 'width:100px;height:100px;transform:rotateY(-60deg)';
         \\  flatP.appendChild(flatC);
         \\  document.body.appendChild(flatP);
-        \\  // Flattened: cos(60)*cos(60) = 0.25 -> width 25
         \\  if (!close(flatC.getBoundingClientRect().width, 25)) return 'BAD_FLAT:' + flatC.getBoundingClientRect().width;
         \\  flatP.style.transformStyle = 'preserve-3d';
-        \\  // Preserved 3D: rotateY(60) * rotateY(-60) = I -> width 100
         \\  if (!close(flatC.getBoundingClientRect().width, 100)) return 'BAD_P3D:' + flatC.getBoundingClientRect().width;
         \\
         \\  return 'OK';
@@ -1115,7 +1092,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\  `;
         \\  document.head.appendChild(style);
         \\
-        \\  // Parent rotated 90deg CW around (100,100); child at (20,10,40,20) inside parent -> x=70, y=120, w=20, h=40
         \\  const p = document.createElement('div');
         \\  p.className = 'parent-rot';
         \\  const c = document.createElement('div');
@@ -1127,7 +1103,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\    return 'BAD_CASCADE:' + [cr.x, cr.y, cr.width, cr.height].join(',');
         \\  }
         \\
-        \\  // Parent scale(2) + child rotate(45deg)
         \\  const sp = document.createElement('div');
         \\  sp.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:100px;transform-origin:0 0;transform:scale(2)';
         \\  const sc = document.createElement('div');
@@ -1139,7 +1114,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\  if (!close(scr.width, wantSide) || !close(scr.height, wantSide)) return 'BAD_SC:' + scr.width;
         \\  if (!close(scr.x, 40 - wantSide / 2) || !close(scr.y, 40 - wantSide / 2)) return 'BAD_SC_XY:' + scr.x + ',' + scr.y;
         \\
-        \\  // Stylesheet -webkit-transform and invalid transform fallback
         \\  const wk = document.createElement('div');
         \\  wk.className = 'scaled-sheet';
         \\  document.body.appendChild(wk);
@@ -1149,7 +1123,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\  document.body.appendChild(bad);
         \\  if (!close(bad.getBoundingClientRect().x, 10)) return 'BAD_INVALID:' + bad.getBoundingClientRect().x;
         \\
-        \\  // Range over text inside a rotated element matches rotated dimensions
         \\  const txtDiv = document.createElement('div');
         \\  txtDiv.style.cssText = 'position:absolute;left:0;top:0;width:200px;height:40px;transform-origin:0 0;transform:rotate(90deg)';
         \\  txtDiv.textContent = 'Hello World';
@@ -1162,8 +1135,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\    return 'BAD_RANGE:' + [rr.width, rr.height].join(',');
         \\  }
         \\
-        \\  // W3C CSS Transforms Level 1 §2: non-replaced display:inline is not transformable,
-        \\  // while display:inline-block IS transformable.
         \\  const plainSpan = document.createElement('span');
         \\  plainSpan.textContent = 'InlineText';
         \\  document.body.appendChild(plainSpan);
@@ -1179,7 +1150,6 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\    return 'INLINE_BLOCK_NOT_TRANSFORMED:' + inlineBlock.height + '!=' + beforeInline.width;
         \\  }
         \\
-        \\  // Symmetric 100x100 rotated 45deg uses single-precision RectF symmetry
         \\  const sym = document.createElement('div');
         \\  sym.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:100px;transform:rotate(45deg)';
         \\  document.body.appendChild(sym);

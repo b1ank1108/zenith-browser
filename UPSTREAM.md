@@ -161,7 +161,7 @@
 | `src/browser/tests/css/media_at_rule_cascade.html` | `fingerprint` | L54 | `(hover: hover)` 现已按 MQ4 实现，不支持特征用例改测 `(unknown-feature: 1)` |
 | `src/browser/tests/css/media_query_list.html` | `fingerprint` | L94 | `(hover: hover)` 现已按 MQ4 实现，补充正向断言并将未知特征用例改测 `(unknown-feature: 1)` |
 | `src/browser/tests/element/html/image.html` | `fingerprint` | L293 | 补充未挂载与无/空 `src` 图像保持 `0×0` 尺寸的回归用例 |
-| `src/browser/tests/element/position.html` | `fingerprint`, `fonts` | L450, L2035 | 同步 `translateX` 中 `rotate(45deg)` 与百分比 `translateX(-100%)` 断言至 W3C CSS Transforms 精确解，并同步 `textWidths` 对齐共享 `measureText` 真实宽度 |
+| `src/browser/tests/element/position.html` | `fingerprint`, `fonts` | L450, L2034 | 同步 `translateX` 中 `rotate(45deg)` 与百分比 `translateX(-100%)` 断言至 W3C CSS Transforms 精确解，并同步 `textWidths` 对齐共享 `measureText` 真实宽度 |
 | `src/browser/tests/element/svg/text.html` | `fonts` | L56 | 移除旧 `testing.diverges` 并按共享真实字形校验 SVG 文本长度与包围盒 |
 | `src/browser/tests/navigator/navigator.html` | `fingerprint` | L231 | 移除 `getBattery` 旧 `testing.diverges`，改测解析返回 `BatteryManager` |
 | `src/browser/tests/net/xhr.html` | `identity` | L1438 | 同步 `xhr_request_headers` 断言：Zenith 放开 `Mozilla` UA 禁令，仍校验 `Sec-Ch-Ua` 固定头不被覆盖 |

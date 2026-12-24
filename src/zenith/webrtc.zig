@@ -1,7 +1,3 @@
-// W3C WebRTC 1.0 + RFC 8829 (JSEP) + RFC 6762 (mDNS-only host ICE candidate).
-// Structural security invariant: zero UDP/TCP sockets, zero STUN/TURN traffic,
-// zero host network-interface enumeration, and zero IPv4/IPv6 leakage.
-
 const std = @import("std");
 const lp = @import("lightpanda");
 
@@ -1487,4 +1483,18 @@ test "zenith.webrtc: session fingerprint seed drives mDNS candidate determinism"
     try testing.expect(std.mem.endsWith(u8, addr_a1, ".local"));
     try testing.expectString(addr_a1, addr_a2);
     try testing.expect(!std.mem.eql(u8, addr_a1, addr_b));
+}
+
+test "zenith.webrtc: zero network or socket imports" {
+    const src = @embedFile("webrtc.zig");
+    const forbidden = [_][]const u8{
+        "std." ++ "posix",
+        "std." ++ "net",
+        "std.Io." ++ "net",
+        "Http" ++ "Client",
+        "@import(\"curl\")",
+    };
+    for (forbidden) |needle| {
+        try testing.expect(std.mem.indexOf(u8, src, needle) == null);
+    }
 }
