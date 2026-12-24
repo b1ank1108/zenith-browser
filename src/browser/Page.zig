@@ -1,0 +1,404 @@
+// Copyright (C) 2023-2026  Lightpanda (Selecy SAS)
+//
+// Francis Bouvier <francis@lightpanda.io>
+// Pierre Tachoire <pierre@lightpanda.io>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+const std = @import("std");
+const lp = @import("lightpanda");
+
+const js = @import("js/js.zig");
+
+const Frame = @import("Frame.zig");
+const Session = @import("Session.zig");
+const PageGroup = @import("PageGroup.zig");
+const Factory = @import("Factory.zig");
+const Viewport = @import("Viewport.zig");
+const PageStatus = @import("PageStatus.zig");
+
+const Blob = @import("webapi/Blob.zig");
+const FileList = @import("webapi/FileList.zig");
+const Element = @import("webapi/Element.zig");
+const SharedWorkerGlobalScope = @import("webapi/SharedWorkerGlobalScope.zig");
+const ServiceWorkerGlobalScope = @import("webapi/ServiceWorkerGlobalScope.zig");
+
+const log = lp.log;
+const Allocator = std.mem.Allocator;
+
+// A Page is the container for a root Frame and all of its descendants
+// (nested iframes): the navigation, input and health state of one top-level
+// browsing context. The DOM factory, arena, JS identity map and the side
+// tables keyed by DOM objects live in its PageGroup.
+
+const Page = @This();
+
+session: *Session,
+
+// Health signals for this Page
+status: PageStatus = .{},
+
+// Tracked work still pending (--wait-until settled)
+settle: js.Attribution.Settle = .{},
+
+// Entered (logScope) around any work done on this Page's behalf.
+log_context: log.PageContext,
+
+// Shared with the Pages whose documents can reach this one's.
+group: *PageGroup,
+// Links in group.pages
+_group_node: std.DoublyLinkedList.Node = .{},
+
+// `group.arena` and `&group.factory`, short for their many call sites.
+arena: Allocator,
+factory: *Factory,
+
+// Double buffered so that, as we process one list of queued navigations, new
+// entries are added to the separate buffer. Prevents endless navigation loops
+// and invalidation of the list during iteration.
+queued_navigation_1: std.ArrayList(*Frame) = .empty,
+queued_navigation_2: std.ArrayList(*Frame) = .empty,
+// pointer to either queued_navigation_1 or queued_navigation_2
+queued_navigation: *std.ArrayList(*Frame) = undefined,
+
+// Temporary buffer for about:blank navigations during processing.
+// We process async navigations first (safe from re-entrance), then sync
+// about:blank navigations (which may add to queued_navigation).
+queued_queued_navigation: std.ArrayList(*Frame) = .empty,
+
+// The root Frame of this Page. Non-optional — a Page always has a root frame.
+frame: Frame,
+
+input_modifiers: if (lp.build_config.wpt_extensions) @import("frame/user_input.zig").Modifiers else struct {} = .{},
+
+// The element the synthetic pointer is currently over
+input_hover_target: ?*Element = null,
+// Shared across frames because a hovered child designates its containing iframe.
+hover_selector_observed: bool = false,
+
+// Touch contact and tap state; see user_input.TouchInput.
+input_touch: @import("frame/user_input.zig").TouchInput = .{},
+
+// Per-gesture button state for the synthetic mouse pointer; see
+// user_input.PointerButtons.
+input_pointer: @import("frame/user_input.zig").PointerButtons = .{},
+
+// A drag from outside the page a CDP client is driving; see
+// user_input.DragInput.
+input_drag: @import("frame/user_input.zig").DragInput = .{},
+
+// The root frame ids of the popups opened from this Page, in order. This
+// includes noopener and any popups opened by our popups.
+popups: std.ArrayList(u32) = .empty,
+
+// Opened by a script (window.open, a target=_blank link). Can be closed by
+// window.close().
+script_opened: bool = false,
+
+// For a popup, the root frame id of the Page whose `popups` lists it
+popup_owner: ?u32 = null,
+
+// Set when the root frame couldn't be re-initialized after its in-place
+// navigation tore it down.
+_frame_torn_down: bool = false,
+
+// Iframe Frames that have been discarded. The window can still be referenced /
+// used from JS, so we defer shutting them down until page tear down (which
+// isn't ideal from a memory point of view).
+closed_frames: std.ArrayList(*Frame) = .empty,
+
+// SharedWorkerGlobalScopes created by this Page's frames (also registered in
+// session.shared_workers so other pages can connect).
+shared_workers: std.ArrayList(*SharedWorkerGlobalScope) = .empty,
+
+// ServiceWorkerGlobalScopes created by this Page's frames. The page "owns" it,
+// but it's also shared with the Session so that two registers with the same URL
+// return the same SWGS, even across pages (but the owning page will tear it down)
+service_workers: std.ArrayList(*ServiceWorkerGlobalScope) = .empty,
+
+// In-flight navigation for a root page. When not null, this page will "replace"
+// the referenced page once the response header arrives. This is necessary
+// because, during navigation, both the "old" and "new" pages remain addressable
+// in CDP
+replaces: ?*Page = null,
+
+// Inverse of `replaces`. While we don't strictly need both, it does streamline
+// code. The two are kept in sync.
+replacement: ?*Page = null,
+
+// Prevents double entry in session._page_destruction_queue. Can happen since
+// various paths can enter this, and there isn't always a single clear owner
+// of who should errdefer, e.g. if this happens before a navigation's
+// transfer.submit(), then the caller needs to handle the failure. If it happens
+// after, then frameErrorCallback does.
+destroying: bool = false,
+
+pub fn collectionVersion(self: *const Page) usize {
+    return self.group.dom_version +% self.group.parser_inserts;
+}
+
+// The viewport every consumer should read. The runtime override (set via
+// Emulation.setDeviceMetricsOverride) is stored on the Browser so it persists
+// across page navigations; delegate to it here, keeping a single read path for
+// every viewport consumer.
+pub fn getViewport(self: *const Page) Viewport {
+    var vp = self.session.browser.getViewport();
+    lp.zenith.fingerprint.applyToViewport(self.session, &vp); // zenith-hook: fingerprint
+    return vp;
+}
+
+pub fn viewportChanged(self: *Page) void {
+    self.frame.viewportChanged();
+}
+
+// Initialize a Page and its root Frame, in `group_` (when a popup is joining
+// its opener's group) or a new group otherwise.
+// opener's) or in a new group.
+pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) !void {
+    if (group_) |group| {
+        self.* = .{
+            .session = session,
+            .group = group,
+            .arena = group.arena,
+            .factory = &group.factory,
+            .frame = undefined,
+            .log_context = .{ .id = log.nextPageId(), .url = &self.frame.url },
+        };
+        group.pages.append(&self._group_node);
+        errdefer group.pages.remove(&self._group_node);
+        self.queued_navigation = &self.queued_navigation_1;
+        return Frame.init(&self.frame, frame_id, self, .{});
+    }
+
+    const group = try PageGroup.init(session);
+    errdefer group._arena.release();
+
+    self.* = .{
+        .session = session,
+        .group = group,
+        .arena = group.arena,
+        .factory = &group.factory,
+        .frame = undefined,
+        .log_context = .{ .id = log.nextPageId(), .url = &self.frame.url },
+    };
+    errdefer group.identity.deinit();
+    group.factory = Factory.init(group, &session.browser.documents);
+    group.pages.append(&self._group_node);
+    self.queued_navigation = &self.queued_navigation_1;
+
+    try Frame.init(&self.frame, frame_id, self, .{});
+}
+
+// A root navigation's replacement keeps listing the popups `old` opened
+pub fn inheritPopups(self: *Page, old: *const Page) !void {
+    try self.popups.appendSlice(self.arena, old.popups.items);
+}
+
+pub fn logScope(self: *Page) log.PageScope {
+    return log.enterPage(&self.log_context);
+}
+
+// Tear down the Page and its root Frame. Equivalent to the old
+// Session.removePage + Session.resetFrameResources.
+pub fn deinit(self: *Page) void {
+    const page_scope = self.logScope();
+    defer page_scope.exit();
+
+    self.deinitFrames();
+    self.group.removePage(self);
+}
+
+pub fn deinitFrames(self: *Page) void {
+    log.log(.frame, self.log_context.max_level, "navigation done", .{ .url = self.frame.url });
+
+    for (self.closed_frames.items) |frame| {
+        frame.deinit();
+    }
+    self.closed_frames = .empty;
+
+    const frame_id = self.frame._frame_id;
+    if (!self._frame_torn_down) {
+        self.frame.deinit();
+    }
+
+    // The JS of a closed page can run until now, so its session history must
+    // stay until now too. A root navigation's replacement page reuses the
+    // frame id and keeps the history.
+    if (self.session.livePage(frame_id) == null) {
+        self.session.removeNavigation(frame_id);
+    }
+
+    for (self.shared_workers.items) |scope| {
+        scope.deinit();
+    }
+    self.shared_workers = .empty;
+
+    for (self.service_workers.items) |scope| {
+        scope.deinit();
+    }
+    self.service_workers = .empty;
+}
+
+pub fn recordJsError(self: *Page, err: anyerror) void {
+    self.status.js_errors += 1;
+    lp.metrics.js_errors.incr(if (err == error.JsException) .js_exception else .other);
+}
+
+pub fn getArena(self: *Page, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
+    return self.session.getArena(size_or_bucket, debug);
+}
+
+pub fn getPinnedArena(self: *Page, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
+    return self.session.getPinnedArena(size_or_bucket, debug);
+}
+
+pub fn getOrCreateOrigin(self: *Page, key_: ?[]const u8) !*js.Origin {
+    const session = self.session;
+    const key = key_ orelse {
+        var opaque_origin: [36]u8 = undefined;
+        @import("../id.zig").uuidv4(&opaque_origin);
+        // Origin.init will dupe opaque_origin. It's fine that this doesn't
+        // get added to group.origins. In fact, it further isolates it. When the
+        // context is freed, it'll call Page.releaseOrigin which will free it.
+        return js.Origin.init(session.browser.app, session.browser.env.isolate, &opaque_origin);
+    };
+
+    const gop = try self.group.origins.getOrPut(session.arena.allocator(), key);
+    if (gop.found_existing) {
+        const origin = gop.value_ptr.*;
+        origin.rc += 1;
+        return origin;
+    }
+
+    errdefer _ = self.group.origins.remove(key);
+
+    const origin = try js.Origin.init(session.browser.app, session.browser.env.isolate, key);
+    gop.key_ptr.* = origin.key;
+    gop.value_ptr.* = origin;
+    return origin;
+}
+
+pub fn createBlobUrl(self: *Page, blob: *Blob, origin: ?[]const u8, creator_frame_id: u32) ![]const u8 {
+    var uuid: [36]u8 = undefined;
+    @import("../id.zig").uuidv4(&uuid);
+
+    const url = try self.arena.print("blob:{s}/{s}", .{ origin orelse "null", uuid });
+    try self.group.blob_urls.put(self.arena, url, .{ .blob = blob, .creator = creator_frame_id });
+    blob.acquireRef();
+    return url;
+}
+
+pub fn trackFileList(self: *Page, file_list: *FileList) !void {
+    try self.group._file_lists.append(self.arena, file_list);
+}
+
+pub fn revokeBlobUrl(self: *Page, url: []const u8) void {
+    if (self.group.blob_urls.fetchRemove(url)) |entry| {
+        entry.value.blob.releaseRef(self.group);
+    }
+}
+
+pub fn revokeBlobUrlsFor(self: *Page, creator: u32) void {
+    var it = self.group.blob_urls.iterator();
+    while (it.next()) |entry| {
+        if (entry.value_ptr.creator != creator) {
+            continue;
+        }
+        entry.value_ptr.blob.releaseRef(self.group);
+        self.group.blob_urls.removeByPtr(entry.key_ptr);
+        // Removal invalidates the iterator; restart. Entry counts are tiny.
+        it = self.group.blob_urls.iterator();
+    }
+}
+
+pub fn releaseOrigin(self: *Page, origin: *js.Origin) void {
+    const rc = origin.rc;
+    if (rc == 1) {
+        _ = self.group.origins.remove(origin.key);
+        origin.deinit(self.session.browser.app);
+    } else {
+        origin.rc = rc - 1;
+    }
+}
+
+pub fn scheduleNavigation(self: *Page, frame: *Frame) !void {
+    const list = self.queued_navigation;
+
+    // Check if frame is already queued
+    for (list.items) |existing| {
+        if (existing == frame) {
+            // Already queued
+            return;
+        }
+    }
+
+    return list.append(self.session.arena.allocator(), frame);
+}
+
+pub fn findFrameByFrameId(self: *Page, frame_id: u32) ?*Frame {
+    return findFrameBy(&self.frame, "_frame_id", frame_id);
+}
+
+pub fn findFrameByLoaderId(self: *Page, loader_id: u32) ?*Frame {
+    return findFrameBy(&self.frame, "_loader_id", loader_id);
+}
+
+fn findFrameBy(frame: *Frame, comptime field: []const u8, id: u32) ?*Frame {
+    if (@field(frame, field) == id) {
+        return frame;
+    }
+    for (frame.child_frames.items) |f| {
+        if (findFrameBy(f, field, id)) |found| {
+            return found;
+        }
+    }
+    return null;
+}
+
+// Appends the Execution of every global in this Page with `origin`: the root
+// frame, descendant iframes, and each frame's worker scopes.
+pub fn appendExecutionsForOrigin(self: *Page, arena: Allocator, origin: []const u8, list: *std.ArrayList(*js.Execution)) !void {
+    try appendFrameExecutions(&self.frame, origin, arena, list);
+}
+
+fn appendFrameExecutions(frame: *Frame, origin: []const u8, arena: Allocator, list: *std.ArrayList(*js.Execution)) !void {
+    if (frame.origin) |fo| {
+        if (std.mem.eql(u8, fo, origin)) {
+            try list.append(arena, &frame.js.execution);
+        }
+    }
+    for (frame.workers.items) |worker| {
+        const wgs = worker._worker_scope.?._proto;
+        if (wgs.origin) |wo| {
+            if (std.mem.eql(u8, wo, origin)) {
+                try list.append(arena, &wgs.js.execution);
+            }
+        }
+    }
+    for (frame.child_frames.items) |child| {
+        try appendFrameExecutions(child, origin, arena, list);
+    }
+}
+
+const testing = @import("../testing.zig");
+
+test "Page: status counts uncaught JS errors" {
+    // One uncaught top-level script exception, one uncaught timer-callback
+    // exception.
+    testing.expectLog(&.{ .page_error, .page_error });
+    const page = try testing.pageTest("page_js_error.html", .{});
+    defer page.close();
+
+    try testing.expectEqual(2, page.frame().?.page.status.js_errors);
+}

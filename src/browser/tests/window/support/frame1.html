@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<script>
+  let document_error = null;
+  try {
+    window.parent.document;
+  } catch (e) {
+    document_error = e.name;
+  }
+  window.parent.postMessage({
+    url: location.toString(),
+    document_error: document_error,
+  }, '*')
+</script>

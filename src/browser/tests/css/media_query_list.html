@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<head>
+  <script src="../testing.js"></script>
+</head>
+
+<body>
+</body>
+
+<!--
+  matchMedia evaluates against the viewport window.innerWidth / innerHeight
+  report (1920×1080 in Lightpanda, 800×600 in the Chrome runner), so checks
+  near the edge are written relative to it.
+-->
+
+<script id=matchMedia_basic>
+{
+  const mql = window.matchMedia('(min-width: 600px)');
+  testing.expectEqual('object', typeof mql);
+  testing.expectEqual('(min-width: 600px)', mql.media);
+  testing.expectEqual(true, mql.matches);
+}
+</script>
+
+<script id=matchMedia_empty_query_list>
+{
+  testing.expectEqual(true, window.matchMedia('').matches);
+  testing.expectEqual(true, window.matchMedia('  ').matches);
+  testing.expectEqual(false, window.matchMedia(',').matches);
+}
+</script>
+<script id=matchMedia_min_width_above_viewport>
+{
+  const mql = window.matchMedia('(min-width: 3000px)');
+  testing.expectEqual('(min-width: 3000px)', mql.media);
+  testing.expectEqual(false, mql.matches);
+}
+</script>
+
+<script id=matchMedia_max_width>
+{
+  const w = window.innerWidth;
+  const below = window.matchMedia(`(max-width: ${w - 1}px)`);
+  testing.expectEqual(`(max-width: ${w - 1}px)`, below.media);
+  testing.expectEqual(false, below.matches);
+
+  const at = window.matchMedia(`(max-width: ${w}px)`);
+  testing.expectEqual(true, at.matches);
+}
+</script>
+
+<script id=matchMedia_orientation>
+{
+  // 1920×1080 and 800×600 are both landscape.
+  testing.expectEqual(true, window.matchMedia('(orientation: landscape)').matches);
+  testing.expectEqual(false, window.matchMedia('(orientation: portrait)').matches);
+}
+</script>
+
+<script id=matchMedia_media_types>
+{
+  testing.expectEqual(true, window.matchMedia('all').matches);
+  testing.expectEqual(true, window.matchMedia('screen').matches);
+  testing.expectEqual(false, window.matchMedia('print').matches);
+}
+</script>
+
+<script id=matchMedia_device_width_height>
+{
+  // The deprecated device-* features agree with window.screen, which is
+  // what scripts cross-check.
+  const w = screen.width;
+  const h = screen.height;
+  testing.expectEqual(true,  window.matchMedia('(min-device-width: 1px)').matches);
+  testing.expectEqual(true,  window.matchMedia(`(min-device-width: ${w}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-device-width: ${w + 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(max-device-width: ${w}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(max-device-width: ${w - 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(device-width: ${w}px)`).matches);
+
+  testing.expectEqual(true,  window.matchMedia(`(min-device-height: ${h}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-device-height: ${h + 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(device-height: ${h}px)`).matches);
+
+  // .media round-trips the query as written.
+  const mql = window.matchMedia('(min-device-width: 1px)');
+  testing.expectEqual('(min-device-width: 1px)', mql.media);
+}
+</script>
+
+<script id=matchMedia_unsupported_feature>
+{
+  // zenith-hook: fingerprint — (hover: hover) is now implemented per MQ4; test an actual unknown feature.
+  testing.expectEqual(true, window.matchMedia('(hover: hover)').matches);
+  testing.expectEqual(false, window.matchMedia('(unknown-feature: 1)').matches);
+}
+</script>
+
+<script id=matchMedia_user_preferences>
+{
+  // No user preference is set, so the color scheme is light, as in Chrome.
+  testing.expectEqual(true, window.matchMedia('(prefers-color-scheme: light)').matches);
+  testing.expectEqual(false, window.matchMedia('(prefers-color-scheme: dark)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-color-scheme)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-reduced-motion: no-preference)').matches);
+  testing.expectEqual(false, window.matchMedia('(prefers-reduced-motion)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-contrast: no-preference)').matches);
+}
+</script>
+
+<script id=matchMedia_combined>
+{
+  testing.expectEqual(true,  window.matchMedia('screen and (min-width: 600px)').matches);
+  testing.expectEqual(false, window.matchMedia('print and (min-width: 600px)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 600px) and (max-width: 2000px)').matches);
+}
+</script>
+
+<script id=matchMedia_comma_is_or>
+{
+  testing.expectEqual(true, window.matchMedia('print, screen').matches);
+  testing.expectEqual(true, window.matchMedia('(max-width: 100px), (min-width: 600px)').matches);
+  testing.expectEqual(false, window.matchMedia('(max-width: 100px), (min-width: 3000px)').matches);
+}
+</script>
+
+<script id=matchMedia_not>
+{
+  testing.expectEqual(true,  window.matchMedia('not print').matches);
+  testing.expectEqual(false, window.matchMedia('not screen').matches);
+  testing.expectEqual(false, window.matchMedia('not (min-width: 600px)').matches);
+}
+</script>
+
+<script id=matchMedia_only>
+{
+  // `only` is a legacy hint to old parsers; behaves as no-op for modern engines.
+  testing.expectEqual(true, window.matchMedia('only screen').matches);
+  testing.expectEqual(true, window.matchMedia('only screen and (min-width: 600px)').matches);
+}
+</script>
+
+<script id=matchMedia_em_units>
+{
+  // 1em = 16px. 30em = 480px fits the viewport.
+  testing.expectEqual(true,  window.matchMedia('(min-width: 30em)').matches);
+  // 121em = 1936px is wider.
+  testing.expectEqual(false, window.matchMedia('(min-width: 121em)').matches);
+  // Huge em / rem lengths stay huge instead of wrapping.
+  testing.expectEqual(false, window.matchMedia('(min-width: 268435456em)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 268435456rem)').matches);
+}
+</script>
+
+<script id=matchMedia_comments_stripped>
+{
+  // CSS `/* ... */` comments between query tokens are stripped per spec.
+  testing.expectEqual(true,  window.matchMedia('screen and /*x*/ (min-width: 1px)').matches);
+  testing.expectEqual(true,  window.matchMedia('/* leading */ screen').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: /* hi */ 600px)').matches);
+}
+</script>
+
+<script id=matchMedia_length_units>
+{
+  // Absolute units (96px per inch), and viewport units against the viewport.
+  testing.expectEqual(true,  window.matchMedia('(min-width: 5cm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 50mm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 10pt)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 1in)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 1pc)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 1000cm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 50vw)').matches);
+  testing.expectEqual(true,  window.matchMedia('(width: 100vw)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 101vw)').matches);
+  testing.expectEqual(true,  window.matchMedia('(height: 100vh)').matches);
+  testing.expectEqual(true,  window.matchMedia('(50vw < width <= 100vw)').matches);
+
+  // Not lengths: fail closed.
+  testing.expectEqual(false, window.matchMedia('(min-width: 5deg)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 5%)').matches);
+}
+</script>
+
+<script id=matchMedia_decimal_lengths>
+{
+  // Breakpoint ranges with fractional maxima, as Bootstrap and @artsy/fresnel write them.
+  const w = window.innerWidth;
+  testing.expectEqual(true,  window.matchMedia(`(min-width:${w}px) and (max-width:${w + 127.98}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-width:${w - 720}px) and (max-width:${w - 0.02}px)`).matches);
+}
+</script>
+
+<script id=matchMedia_event_target>
+{
+  const mql = window.matchMedia('(orientation: portrait)');
+  testing.expectEqual('function', typeof mql.addEventListener);
+  testing.expectEqual('function', typeof mql.removeEventListener);
+  testing.expectEqual('function', typeof mql.dispatchEvent);
+}
+</script>
+
+<script id=listeners>
+{
+  const mql = window.matchMedia('(min-width: 600px)');
+  let calls = 0;
+  const fn = () => calls++;
+
+  mql.addListener(fn);
+  mql.dispatchEvent(new Event('change'));
+  testing.expectEqual(1, calls);
+
+  mql.removeListener(fn);
+  mql.dispatchEvent(new Event('change'));
+  testing.expectEqual(1, calls);
+
+  mql.onchange = fn;
+  testing.expectEqual(fn, mql.onchange);
+  mql.dispatchEvent(new Event('change'));
+  testing.expectEqual(2, calls);
+  mql.onchange = null;
+  mql.dispatchEvent(new Event('change'));
+  testing.expectEqual(2, calls);
+
+  const ev = new MediaQueryListEvent('change', { matches: true, media: '(min-width: 600px)' });
+  testing.expectEqual(true, ev.matches);
+  testing.expectEqual('(min-width: 600px)', ev.media);
+}
+</script>

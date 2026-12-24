@@ -1,0 +1,163 @@
+// Copyright (C) 2023-2026  Lightpanda (Selecy SAS)
+//
+// Francis Bouvier <francis@lightpanda.io>
+// Pierre Tachoire <pierre@lightpanda.io>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+const lp = @import("lightpanda");
+const js = @import("../js/js.zig");
+const Execution = js.Execution;
+
+const Navigator = @import("Navigator.zig");
+const NetworkInformation = lp.zenith.identity_hooks.NetworkInformation; // zenith-hook: fingerprint
+const Permissions = @import("Permissions.zig");
+const StorageManager = @import("StorageManager.zig");
+const NavigatorUAData = @import("NavigatorUAData.zig");
+const LockManager = @import("LockManager.zig");
+
+const WorkerNavigator = @This();
+
+pub fn registerTypes() []const type { // zenith-hook: fingerprint
+    return &.{ WorkerNavigator, NetworkInformation };
+}
+
+comptime {
+    // protect against identity_map conflict (make sure _pad: bool does its job)
+    for ([_][]const u8{ "_permissions", "_storage", "_ua_data" }) |name| {
+        if (@offsetOf(WorkerNavigator, name) == 0) {
+            @compileError(name ++ " aliases the WorkerNavigator");
+        }
+    }
+}
+
+_pad: bool = false,
+_permissions: Permissions = .{},
+_storage: StorageManager = .{},
+_ua_data: NavigatorUAData = .{},
+_locks: ?*LockManager = null,
+_connection: ?*NetworkInformation = null, // zenith-hook: fingerprint
+
+pub const init: WorkerNavigator = .{};
+
+pub fn getUserAgent(_: *const WorkerNavigator, exec: *const Execution) []const u8 {
+    return Navigator.getUserAgent(&Navigator.init, exec);
+}
+
+pub fn getLanguages(_: *const WorkerNavigator, exec: *const Execution) []const []const u8 {
+    return Navigator.getLanguages(&Navigator.init, exec);
+}
+
+fn getAppName(_: *const WorkerNavigator) []const u8 {
+    return Navigator.getAppName(&Navigator.init);
+}
+
+fn getAppCodeName(_: *const WorkerNavigator) []const u8 {
+    return Navigator.getAppCodeName(&Navigator.init);
+}
+
+fn getAppVersion(_: *const WorkerNavigator, exec: *const Execution) []const u8 {
+    return Navigator.getAppVersion(&Navigator.init, exec); // zenith-hook: identity
+}
+
+fn getLanguage(_: *const WorkerNavigator, exec: *const Execution) []const u8 {
+    return Navigator.getLanguage(&Navigator.init, exec);
+}
+
+fn getOnLine(_: *const WorkerNavigator, exec: *const Execution) bool {
+    return Navigator.getOnLine(&Navigator.init, exec);
+}
+
+fn getHardwareConcurrency(_: *const WorkerNavigator, exec: *const Execution) u32 {
+    return Navigator.getHardwareConcurrency(&Navigator.init, exec); // zenith-hook: fingerprint
+}
+
+fn getDeviceMemory(_: *const WorkerNavigator, exec: *const Execution) f64 {
+    return Navigator.getDeviceMemory(&Navigator.init, exec); // zenith-hook: fingerprint
+}
+
+fn getConnection(self: *WorkerNavigator, exec: *Execution) !*NetworkInformation {
+    if (self._connection) |c| {
+        return c;
+    }
+    const c = try exec._factory.eventTarget(NetworkInformation{ ._proto = undefined });
+    self._connection = c;
+    return c;
+}
+
+fn getVendor(_: *const WorkerNavigator, exec: *const Execution) []const u8 {
+    return Navigator.getVendor(&Navigator.init, exec); // zenith-hook: identity
+}
+
+fn getProduct(_: *const WorkerNavigator) []const u8 {
+    return Navigator.getProduct(&Navigator.init);
+}
+
+fn getGlobalPrivacyControl(_: *const WorkerNavigator) bool {
+    return Navigator.getGlobalPrivacyControl(&Navigator.init);
+}
+
+fn getPlatform(_: *const WorkerNavigator, exec: *const Execution) []const u8 {
+    return Navigator.getPlatform(&Navigator.init, exec); // zenith-hook: identity
+}
+
+fn getPermissions(self: *WorkerNavigator) *Permissions {
+    return &self._permissions;
+}
+
+fn getStorage(self: *WorkerNavigator) *StorageManager {
+    return &self._storage;
+}
+
+fn getUserAgentData(self: *WorkerNavigator) *NavigatorUAData {
+    return &self._ua_data;
+}
+
+fn getLocks(self: *WorkerNavigator, exec: *Execution) !*LockManager {
+    if (self._locks) |l| {
+        return l;
+    }
+    const l = try exec._factory.create(LockManager{ ._exec = exec.handle() });
+    self._locks = l;
+    return l;
+}
+
+pub const JsApi = struct {
+    pub const bridge = js.Bridge(WorkerNavigator);
+
+    pub const Meta = struct {
+        pub const name = "WorkerNavigator";
+        pub var class_id: bridge.ClassId = undefined;
+    };
+
+    pub const userAgent = bridge.accessor(WorkerNavigator.getUserAgent, null, .{});
+    pub const appName = bridge.accessor(WorkerNavigator.getAppName, null, .{});
+    pub const appCodeName = bridge.accessor(WorkerNavigator.getAppCodeName, null, .{});
+    pub const appVersion = bridge.accessor(WorkerNavigator.getAppVersion, null, .{});
+    pub const platform = bridge.accessor(WorkerNavigator.getPlatform, null, .{});
+    pub const language = bridge.accessor(WorkerNavigator.getLanguage, null, .{});
+    pub const languages = bridge.accessor(WorkerNavigator.getLanguages, null, .{});
+    pub const onLine = bridge.accessor(WorkerNavigator.getOnLine, null, .{});
+    pub const hardwareConcurrency = bridge.accessor(WorkerNavigator.getHardwareConcurrency, null, .{});
+    pub const deviceMemory = bridge.accessor(WorkerNavigator.getDeviceMemory, null, .{});
+    pub const connection = bridge.accessor(WorkerNavigator.getConnection, null, .{}); // zenith-hook: fingerprint
+    pub const vendor = bridge.accessor(WorkerNavigator.getVendor, null, .{});
+    pub const product = bridge.accessor(WorkerNavigator.getProduct, null, .{});
+    pub const globalPrivacyControl = bridge.accessor(WorkerNavigator.getGlobalPrivacyControl, null, .{});
+
+    pub const permissions = bridge.accessor(WorkerNavigator.getPermissions, null, .{});
+    pub const storage = bridge.accessor(WorkerNavigator.getStorage, null, .{});
+    pub const userAgentData = bridge.accessor(WorkerNavigator.getUserAgentData, null, .{});
+    pub const locks = bridge.accessor(WorkerNavigator.getLocks, null, .{});
+};

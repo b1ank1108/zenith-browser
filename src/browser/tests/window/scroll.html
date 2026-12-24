@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<!-- Chrome don't scroll if the body isn't big enough. -->
+<body style=height:4000px;width:4000px></body>
+
+<script id=scroll_evt type=module>
+  {
+    const state = await testing.async();
+
+    let scrollevt = 0;
+    let scrollendevt = 0;
+    let rescrolled = false;
+    document.addEventListener("scroll", (event) => {
+      scrollevt++;
+      // A scroll from a scroll handler fires its own scroll event.
+      if (scrollevt === 1) {
+        window.scrollTo(30, 40);
+      }
+    });
+    document.addEventListener("scrollend", (event) => {
+      scrollendevt++;
+      // A scroll from a scrollend handler too.
+      if (scrollevt === 2 && rescrolled === false) {
+        rescrolled = true;
+        window.scrollTo(40, 60);
+      } else if (scrollevt === 3) {
+        state.resolve();
+      }
+    });
+
+    window.scrollTo(10, 20);
+    testing.expectEqual(0, scrollevt);
+    testing.expectEqual(0, scrollendevt);
+
+    // scroll immediately: the scroll event must be throttled.
+    window.scrollTo(20, 40);
+    testing.expectEqual(0, scrollevt);
+    testing.expectEqual(0, scrollendevt);
+
+    await state.done(() => {
+      testing.expectEqual(3, scrollevt);
+      testing.expectEqual(40, window.scrollX);
+      testing.expectEqual(60, window.scrollY);
+    });
+  }
+</script>
