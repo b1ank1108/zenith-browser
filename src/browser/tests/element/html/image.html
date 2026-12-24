@@ -287,3 +287,33 @@
   testing.expectEqual(false, Object.keys(window).includes('Image'))
   testing.expectEqual(false, Object.keys(window).includes('HTMLImageElement'))
 </script>
+
+<script id="unloaded_and_empty_src_dimensions">
+{
+  // zenith-hook: fingerprint — disconnected or no/empty-src images keep 0x0 dimensions
+  const detached = new Image();
+  testing.expectEqual(0, detached.width);
+  testing.expectEqual(0, detached.height);
+  testing.expectEqual(0, detached.naturalWidth);
+  testing.expectEqual(0, detached.naturalHeight);
+  testing.expectEqual(true, detached.complete);
+
+  const noSrc = document.createElement('img');
+  document.body.appendChild(noSrc);
+  testing.expectEqual(0, noSrc.width);
+  testing.expectEqual(0, noSrc.height);
+  testing.expectEqual(0, noSrc.naturalWidth);
+  testing.expectEqual(0, noSrc.naturalHeight);
+  noSrc.remove();
+
+  const emptySrc = document.createElement('img');
+  emptySrc.src = '';
+  document.body.appendChild(emptySrc);
+  testing.expectEqual(0, emptySrc.width);
+  testing.expectEqual(0, emptySrc.height);
+  testing.expectEqual(0, emptySrc.naturalWidth);
+  testing.expectEqual(0, emptySrc.naturalHeight);
+  testing.expectEqual(true, emptySrc.complete);
+  emptySrc.remove();
+}
+</script>

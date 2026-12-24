@@ -1732,6 +1732,9 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             if (natural > 0) {
                 return .{ .value = @floatFromInt(natural), .explicit = true };
             }
+            if (img.isBrokenPlaceholder(frame)) { // zenith-hook: fingerprint
+                return .{ .value = @floatFromInt(Html.Image.broken_placeholder_size), .explicit = true };
+            }
         }
         if (self.getAttributeInterned(@tagName(axis))) |attr| {
             if (std.fmt.parseFloat(f64, attr)) |parsed| {
@@ -1883,13 +1886,7 @@ pub fn boundingClientRectValues(self: *Element, frame: *Frame) DOMRect.Data {
 
 // Some cases need the bounding rect but have already done the visibility check.
 pub fn boundingClientRectValuesForVisible(self: *Element, frame: *Frame) DOMRect.Data {
-    const origin = self.clientOrigin(frame);
-    return .{
-        .x = origin.x,
-        .y = origin.y,
-        .width = self.boxAxis(frame, .width),
-        .height = self.boxAxis(frame, .height),
-    };
+    return lp.zenith.transform_rect.boundingRect(self, frame); // zenith-hook: fingerprint
 }
 
 // Client rects are viewport-relative: offset the faux-layout document
