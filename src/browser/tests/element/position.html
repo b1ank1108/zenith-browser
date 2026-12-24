@@ -447,12 +447,13 @@
   testing.expectEqual(base - 12.5, card.getBoundingClientRect().x);
   testing.expectEqual(base - 12.5, card.offsetLeft);
   card.style.transform = 'translate3d(2px, 100px, 0) rotate(45deg) matrix(1, 0, 0, 1, 3, 9)';
-  testing.expectEqual(base - 7.5, card.getBoundingClientRect().x);
+  // zenith-hook: fingerprint
+  const wantRotatedX = base - 12.5 + 2 + card.offsetWidth / 2 - (card.offsetWidth / 2 + card.offsetHeight / 2 + 6) * Math.SQRT1_2;
+  testing.expectTrue(Math.abs(card.getBoundingClientRect().x - wantRotatedX) < 1e-4);
   testing.expectEqual(base - 7.5, card.offsetLeft);
 
-  // Percentages and other units are not resolved.
   track.style.transform = 'translateX(-100%)';
-  testing.expectEqual(base + 5, card.getBoundingClientRect().x);
+  testing.expectTrue(Math.abs(card.getBoundingClientRect().x - (wantRotatedX + 12.5 - track.offsetWidth)) < 1e-4);
 }
 </script>
 

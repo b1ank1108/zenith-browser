@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script id=interfaces_and_prototypes>
+{
+  testing.expectEqual('function', typeof RTCPeerConnection);
+  testing.expectEqual('function', typeof webkitRTCPeerConnection);
+  testing.expectEqual(true, webkitRTCPeerConnection === RTCPeerConnection);
+
+  const pcDesc = Object.getOwnPropertyDescriptor(window, 'RTCPeerConnection');
+  const webkitDesc = Object.getOwnPropertyDescriptor(window, 'webkitRTCPeerConnection');
+  testing.expectEqual(false, pcDesc.enumerable);
+  testing.expectEqual(false, webkitDesc.enumerable);
+
+  testing.expectEqual(EventTarget.prototype, Object.getPrototypeOf(RTCPeerConnection.prototype));
+  testing.expectEqual(EventTarget.prototype, Object.getPrototypeOf(RTCDataChannel.prototype));
+  testing.expectEqual(Event.prototype, Object.getPrototypeOf(RTCPeerConnectionIceEvent.prototype));
+
+  const pc = new RTCPeerConnection();
+  const wpc = new webkitRTCPeerConnection();
+  testing.expectEqual(true, pc instanceof RTCPeerConnection);
+  testing.expectEqual(true, pc instanceof EventTarget);
+  testing.expectEqual(true, wpc instanceof RTCPeerConnection);
+  testing.expectEqual(true, wpc instanceof webkitRTCPeerConnection);
+  testing.expectEqual('[object RTCPeerConnection]', Object.prototype.toString.call(pc));
+
+  testing.expectError('TypeError', () => new RTCDataChannel());
+
+  testing.expectEqual('stable', pc.signalingState);
+  testing.expectEqual('new', pc.iceGatheringState);
+  testing.expectEqual('new', pc.iceConnectionState);
+  testing.expectEqual('new', pc.connectionState);
+  testing.expectEqual(null, pc.localDescription);
+  testing.expectEqual(null, pc.currentLocalDescription);
+  testing.expectEqual(null, pc.pendingLocalDescription);
+  testing.expectEqual(null, pc.remoteDescription);
+  testing.expectEqual(null, pc.currentRemoteDescription);
+  testing.expectEqual(null, pc.pendingRemoteDescription);
+  testing.expectEqual(null, pc.canTrickleIceCandidates);
+  testing.expectEqual(null, pc.sctp);
+  testing.expectEqual(null, pc.onicecandidate);
+  testing.expectEqual(null, pc.onicegatheringstatechange);
+  testing.expectEqual(null, pc.oniceconnectionstatechange);
+  testing.expectEqual(null, pc.onconnectionstatechange);
+  testing.expectEqual(null, pc.onsignalingstatechange);
+  testing.expectEqual(null, pc.ondatachannel);
+  testing.expectEqual(null, pc.onnegotiationneeded);
+  testing.expectEqual(null, pc.ontrack);
+
+  const configured = new RTCPeerConnection({
+    iceServers: [{ urls: ['stun:stun.example.org:3478'] }],
+    bundlePolicy: 'max-bundle',
+    iceTransportPolicy: 'all',
+    rtcpMuxPolicy: 'require',
+  });
+  const cfg = configured.getConfiguration();
+  testing.expectEqual('max-bundle', cfg.bundlePolicy);
+  testing.expectEqual('all', cfg.iceTransportPolicy);
+  testing.expectEqual('require', cfg.rtcpMuxPolicy);
+  testing.expectEqual(1, cfg.iceServers.length);
+  testing.expectEqual('stun:stun.example.org:3478', cfg.iceServers[0].urls[0]);
+
+  testing.expectError('TypeError', () => new RTCPeerConnection({ bundlePolicy: 'invalid' }));
+  testing.expectError('TypeError', () => new RTCPeerConnection({ iceTransportPolicy: 'invalid' }));
+
+  pc.close();
+  wpc.close();
+  configured.close();
+}
+</script>
+
+<script id=session_description_and_ice_candidate>
+{
+  const desc = new RTCSessionDescription({ type: 'offer', sdp: 'v=0\r\n' });
+  testing.expectEqual('[object RTCSessionDescription]', Object.prototype.toString.call(desc));
+  testing.expectEqual('offer', desc.type);
+  testing.expectEqual('v=0\r\n', desc.sdp);
+  testing.expectEqual({ type: 'offer', sdp: 'v=0\r\n' }, desc.toJSON());
+
+  testing.expectError('TypeError', () => new RTCSessionDescription({ type: 'bogus', sdp: '' }));
+  testing.expectError('TypeError', () => new RTCSessionDescription({}));
+
+  const candLine = 'candidate:1234567890 1 udp 2122260223 12345678-1234-4123-8123-123456789abc.local 54321 typ host generation 0 ufrag abcd network-cost 999';
+  const cand = new RTCIceCandidate({ candidate: candLine, sdpMid: '0', sdpMLineIndex: 0 });
+  testing.expectEqual('[object RTCIceCandidate]', Object.prototype.toString.call(cand));
+  testing.expectEqual(candLine, cand.candidate);
+  testing.expectEqual('0', cand.sdpMid);
+  testing.expectEqual(0, cand.sdpMLineIndex);
+  testing.expectEqual('1234567890', cand.foundation);
+  testing.expectEqual('rtp', cand.component);
+  testing.expectEqual('udp', cand.protocol);
+  testing.expectEqual(2122260223, cand.priority);
+  testing.expectEqual('12345678-1234-4123-8123-123456789abc.local', cand.address);
+  testing.expectEqual(54321, cand.port);
+  testing.expectEqual('host', cand.type);
+  testing.expectEqual(null, cand.tcpType);
+  testing.expectEqual(null, cand.relatedAddress);
+  testing.expectEqual(null, cand.relatedPort);
+  testing.expectEqual('abcd', cand.usernameFragment);
+  testing.expectEqual({
+    candidate: candLine,
+    sdpMid: '0',
+    sdpMLineIndex: 0,
+    usernameFragment: 'abcd',
+  }, cand.toJSON());
+
+  const tcpCand = new RTCIceCandidate({
+    candidate: 'candidate:42 2 TCP 1518280447 deadbeef-0000-4000-8000-000000000001.local 9 typ srflx raddr 00000000-0000-4000-8000-000000000002.local rport 50000 tcptype active',
+    sdpMid: 'audio',
+  });
+  testing.expectEqual('rtcp', tcpCand.component);
+  testing.expectEqual('tcp', tcpCand.protocol);
+  testing.expectEqual('srflx', tcpCand.type);
+  testing.expectEqual('active', tcpCand.tcpType);
+  testing.expectEqual('00000000-0000-4000-8000-000000000002.local', tcpCand.relatedAddress);
+  testing.expectEqual(50000, tcpCand.relatedPort);
+
+  testing.expectError('TypeError', () => new RTCIceCandidate({ candidate: candLine }));
+
+  const evt = new RTCPeerConnectionIceEvent('icecandidate', { candidate: cand });
+  testing.expectEqual('[object RTCPeerConnectionIceEvent]', Object.prototype.toString.call(evt));
+  testing.expectEqual('icecandidate', evt.type);
+  testing.expectEqual(cand, evt.candidate);
+
+  const endEvt = new RTCPeerConnectionIceEvent('icecandidate', { candidate: null });
+  testing.expectEqual(null, endEvt.candidate);
+}
+</script>
+
+<script id=data_channel>
+{
+  const pc = new RTCPeerConnection();
+  const dc = pc.createDataChannel('telemetry', {
+    ordered: false,
+    maxRetransmits: 3,
+    protocol: 'json',
+  });
+  testing.expectEqual(true, dc instanceof RTCDataChannel);
+  testing.expectEqual(true, dc instanceof EventTarget);
+  testing.expectEqual('[object RTCDataChannel]', Object.prototype.toString.call(dc));
+  testing.expectEqual('telemetry', dc.label);
+  testing.expectEqual(false, dc.ordered);
+  testing.expectEqual(3, dc.maxRetransmits);
+  testing.expectEqual(null, dc.maxPacketLifeTime);
+  testing.expectEqual('json', dc.protocol);
+  testing.expectEqual(false, dc.negotiated);
+  testing.expectEqual('connecting', dc.readyState);
+  testing.expectEqual(0, dc.bufferedAmount);
+  testing.expectEqual(0, dc.bufferedAmountLowThreshold);
+  testing.expectEqual('arraybuffer', dc.binaryType);
+
+  dc.bufferedAmountLowThreshold = 1024;
+  testing.expectEqual(1024, dc.bufferedAmountLowThreshold);
+  dc.binaryType = 'blob';
+  testing.expectEqual('blob', dc.binaryType);
+  testing.expectError('SyntaxError', () => { dc.binaryType = 'bogus'; });
+  testing.expectError('InvalidStateError', () => dc.send('hello'));
+
+  testing.expectError('TypeError', () => pc.createDataChannel('bad', { maxPacketLifeTime: 10, maxRetransmits: 2 }));
+
+  dc.close();
+  testing.expectEqual('closed', dc.readyState);
+
+  pc.close();
+  testing.expectError('InvalidStateError', () => pc.createDataChannel('after-close'));
+}
+</script>
+
+<script id=sdp_offer_and_mdns_ice_gathering type=module>
+  const state = await testing.async();
+
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  });
+  const dc = pc.createDataChannel('');
+  const offer = await pc.createOffer();
+  const offerWritable = (() => {
+    const orig = offer.sdp;
+    offer.sdp = orig + '';
+    return offer.sdp === orig;
+  })();
+
+  const candidates = [];
+  const iceEvents = [];
+  const gatheringStates = [];
+  const signalingStates = [];
+
+  pc.onsignalingstatechange = () => signalingStates.push(pc.signalingState);
+  pc.onicegatheringstatechange = () => gatheringStates.push(pc.iceGatheringState);
+
+  const gatheringDone = new Promise((resolve) => {
+    pc.onicecandidate = (e) => {
+      iceEvents.push(e);
+      if (e.candidate) {
+        candidates.push(e.candidate);
+      } else {
+        resolve();
+      }
+    };
+  });
+
+  await pc.setLocalDescription(offer);
+  const localAfterSet = pc.localDescription;
+  const pendingAfterSet = pc.pendingLocalDescription;
+  const currentAfterSet = pc.currentLocalDescription;
+  const sigAfterSet = pc.signalingState;
+
+  await gatheringDone;
+  const finalSdp = pc.localDescription.sdp;
+  const finalGathering = pc.iceGatheringState;
+
+  pc.close();
+  const closedStates = [pc.signalingState, pc.iceConnectionState, pc.connectionState, dc.readyState];
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(false, offer instanceof RTCSessionDescription);
+    testing.expectEqual(true, offerWritable);
+    testing.expectEqual('offer', offer.type);
+    testing.expectEqual(true, offer.sdp.includes('v=0\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('o=- '));
+    testing.expectEqual(true, offer.sdp.includes(' IN IP4 127.0.0.1\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=group:BUNDLE 0\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=extmap-allow-mixed\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=msid-semantic: WMS\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=mid:0\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=sctp-port:5000\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=max-message-size:262144\r\n'));
+    testing.expectEqual(true, offer.sdp.includes('a=ice-ufrag:'));
+    testing.expectEqual(true, offer.sdp.includes('a=ice-pwd:'));
+    testing.expectEqual(true, offer.sdp.includes('a=fingerprint:sha-256 '));
+    testing.expectEqual(true, offer.sdp.includes('a=setup:actpass\r\n'));
+
+    testing.expectEqual('have-local-offer', sigAfterSet);
+    testing.expectEqual(true, localAfterSet instanceof RTCSessionDescription);
+    testing.expectEqual(localAfterSet, pendingAfterSet);
+    testing.expectEqual(null, currentAfterSet);
+
+    testing.expectEqual(2, iceEvents.length);
+    testing.expectEqual(true, iceEvents[0] instanceof RTCPeerConnectionIceEvent);
+    testing.expectEqual(true, iceEvents[1] instanceof RTCPeerConnectionIceEvent);
+    testing.expectEqual(null, iceEvents[1].candidate);
+
+    testing.expectEqual(1, candidates.length);
+    const cand = candidates[0];
+    testing.expectEqual(true, cand instanceof RTCIceCandidate);
+    testing.expectEqual('host', cand.type);
+    testing.expectEqual('udp', cand.protocol);
+    testing.expectEqual('rtp', cand.component);
+    testing.expectEqual(2122260223, cand.priority);
+    testing.expectEqual('0', cand.sdpMid);
+    testing.expectEqual(0, cand.sdpMLineIndex);
+    testing.expectEqual(true, cand.port >= 49152 && cand.port <= 65535);
+
+    const mdnsRe = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.local$/;
+    testing.expectEqual(true, mdnsRe.test(cand.address));
+    const ipv4Re = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+    testing.expectEqual(false, ipv4Re.test(cand.candidate));
+    testing.expectEqual(false, ipv4Re.test(cand.address));
+    testing.expectEqual(false, cand.address.includes(':'));
+
+    testing.expectEqual(true, finalSdp.includes('a=' + cand.candidate + '\r\n'));
+    testing.expectEqual('complete', finalGathering);
+    testing.expectEqual(['gathering', 'complete'], gatheringStates);
+    testing.expectEqual(true, signalingStates.includes('have-local-offer'));
+    testing.expectEqual(['closed', 'closed', 'closed', 'closed'], closedStates);
+  });
+</script>
+
+<script id=audio_video_codecs_and_transceivers type=module>
+  const state = await testing.async();
+
+  const pc = new RTCPeerConnection();
+  const audioTr = pc.addTransceiver('audio', { direction: 'recvonly' });
+  const videoTr = pc.addTransceiver('video', { direction: 'sendrecv' });
+  const offer = await pc.createOffer();
+  const transceivers = pc.getTransceivers();
+  const senders = pc.getSenders();
+  const receivers = pc.getReceivers();
+
+  const pcOpts = new RTCPeerConnection();
+  const optOffer = await pcOpts.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+
+  pc.close();
+  pcOpts.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('recvonly', audioTr.direction);
+    testing.expectEqual('sendrecv', videoTr.direction);
+    testing.expectEqual(2, transceivers.length);
+    testing.expectEqual(2, senders.length);
+    testing.expectEqual(2, receivers.length);
+
+    for (const sdp of [offer.sdp, optOffer.sdp]) {
+      testing.expectEqual(true, sdp.includes('a=group:BUNDLE 0 1\r\n'));
+      testing.expectEqual(true, sdp.includes('m=audio 9 UDP/TLS/RTP/SAVPF '));
+      testing.expectEqual(true, sdp.includes('opus/48000/2'));
+      testing.expectEqual(true, sdp.includes('red/48000/2'));
+      testing.expectEqual(true, sdp.includes('G722/8000'));
+      testing.expectEqual(true, sdp.includes('PCMU/8000'));
+      testing.expectEqual(true, sdp.includes('PCMA/8000'));
+      testing.expectEqual(true, sdp.includes('CN/8000'));
+      testing.expectEqual(true, sdp.includes('telephone-event/48000'));
+      testing.expectEqual(true, sdp.includes('telephone-event/8000'));
+      testing.expectEqual(true, sdp.includes('m=video 9 UDP/TLS/RTP/SAVPF '));
+      testing.expectEqual(true, sdp.includes('VP8/90000'));
+      testing.expectEqual(true, sdp.includes('VP9/90000'));
+      testing.expectEqual(true, sdp.includes('H264/90000'));
+      testing.expectEqual(true, sdp.includes('AV1/90000'));
+    }
+  });
+</script>
+
+<script id=offer_answer_signaling_and_legacy_callbacks type=module>
+  const state = await testing.async();
+
+  const pc1 = new RTCPeerConnection();
+  const pc2 = new RTCPeerConnection();
+  pc1.createDataChannel('sync');
+
+  const offer = await pc1.createOffer();
+  await pc1.setLocalDescription(offer);
+
+  let earlyIceErr = null;
+  try {
+    await pc2.addIceCandidate({ candidate: '', sdpMid: '0', sdpMLineIndex: 0 });
+  } catch (e) {
+    earlyIceErr = e.name;
+  }
+
+  await pc2.setRemoteDescription(offer);
+  const pc2MidSig = pc2.signalingState;
+  const answer = await pc2.createAnswer();
+  await pc2.setLocalDescription(answer);
+  await pc1.setRemoteDescription(answer);
+  await pc2.addIceCandidate(null);
+
+  const pc1FinalSig = pc1.signalingState;
+  const pc2FinalSig = pc2.signalingState;
+  const pc1Trickle = pc1.canTrickleIceCandidates;
+  const pc1HasCurrent = pc1.currentLocalDescription !== null && pc1.currentRemoteDescription !== null;
+  const pc1NoPending = pc1.pendingLocalDescription === null && pc1.pendingRemoteDescription === null;
+
+  const stats = await pc1.getStats();
+  const cert = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+
+  const legacyPc = new RTCPeerConnection();
+  legacyPc.createDataChannel('legacy');
+  const legacyOffer = await new Promise((resolve, reject) => {
+    legacyPc.createOffer(resolve, reject);
+  });
+  await new Promise((resolve, reject) => {
+    legacyPc.setLocalDescription(legacyOffer, resolve, reject);
+  });
+  const legacySig = legacyPc.signalingState;
+
+  const implicitPc = new RTCPeerConnection();
+  implicitPc.createDataChannel('implicit');
+  await implicitPc.setLocalDescription();
+  const implicitOk = implicitPc.signalingState === 'have-local-offer' &&
+    implicitPc.localDescription !== null &&
+    implicitPc.localDescription.type === 'offer';
+  const ufragBefore = /a=ice-ufrag:([^\r\n]+)/.exec(implicitPc.localDescription.sdp)?.[1];
+  const restartOffer = await implicitPc.createOffer({ iceRestart: true });
+  const ufragAfter = /a=ice-ufrag:([^\r\n]+)/.exec(restartOffer.sdp)?.[1];
+
+  const negPc = new RTCPeerConnection();
+  const negotiationFired = await new Promise((resolve) => {
+    negPc.onnegotiationneeded = () => resolve(true);
+    negPc.createDataChannel('neg');
+  });
+  negPc.close();
+
+  const relayPc = new RTCPeerConnection({ iceTransportPolicy: 'relay' });
+  relayPc.createDataChannel('relay');
+  const relayCands = [];
+  const relayDone = new Promise((resolve) => {
+    relayPc.onicecandidate = (e) => {
+      if (e.candidate) relayCands.push(e.candidate);
+      else resolve();
+    };
+  });
+  await relayPc.setLocalDescription(await relayPc.createOffer());
+  await relayDone;
+  const relayGathering = relayPc.iceGatheringState;
+
+  pc1.close();
+  let closedOfferErr = null;
+  try { await pc1.createOffer(); } catch (e) { closedOfferErr = e.name; }
+
+  pc2.close();
+  legacyPc.close();
+  implicitPc.close();
+  relayPc.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('InvalidStateError', earlyIceErr);
+    testing.expectEqual('have-remote-offer', pc2MidSig);
+    testing.expectEqual('answer', answer.type);
+    testing.expectEqual(true, answer.sdp.includes('a=setup:active\r\n'));
+    testing.expectEqual('stable', pc1FinalSig);
+    testing.expectEqual('stable', pc2FinalSig);
+    testing.expectEqual(true, pc1Trickle);
+    testing.expectEqual(true, pc1HasCurrent);
+    testing.expectEqual(true, pc1NoPending);
+
+    testing.expectEqual(true, stats instanceof Map);
+    testing.expectEqual(true, typeof cert.expires === 'number' && cert.expires > Date.now());
+    const fps = cert.getFingerprints();
+    testing.expectEqual(1, fps.length);
+    testing.expectEqual('sha-256', fps[0].algorithm);
+    testing.expectEqual(95, fps[0].value.length);
+
+    testing.expectEqual('offer', legacyOffer.type);
+    testing.expectEqual('have-local-offer', legacySig);
+    testing.expectEqual(true, implicitOk);
+    testing.expectEqual(true, negotiationFired);
+    testing.expectEqual(true, typeof ufragBefore === 'string' && typeof ufragAfter === 'string' && ufragBefore !== ufragAfter);
+    testing.expectEqual(0, relayCands.length);
+    testing.expectEqual('complete', relayGathering);
+    testing.expectEqual('InvalidStateError', closedOfferErr);
+  });
+</script>
+
+<script id=close_during_ice_gathering_complete type=module>
+  const state = await testing.async();
+
+  const pc = new RTCPeerConnection();
+  pc.createDataChannel('close-race');
+
+  let hostCandidates = 0;
+  let nullCandidatesAfterClose = 0;
+  let closedInHandler = false;
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      hostCandidates++;
+    } else if (closedInHandler) {
+      nullCandidatesAfterClose++;
+    }
+  };
+
+  const done = new Promise((resolve) => {
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === 'complete') {
+        closedInHandler = true;
+        pc.close();
+        setTimeout(resolve, 0);
+      }
+    };
+  });
+
+  await pc.setLocalDescription(await pc.createOffer());
+  await done;
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(1, hostCandidates);
+    testing.expectEqual(true, closedInHandler);
+    testing.expectEqual(0, nullCandidatesAfterClose);
+    testing.expectEqual('closed', pc.signalingState);
+  });
+</script>
+
+<script id=lf_only_remote_sdp_answer type=module>
+  const state = await testing.async();
+
+  const pc1 = new RTCPeerConnection();
+  pc1.addTransceiver('audio', { direction: 'recvonly' });
+  pc1.addTransceiver('video', { direction: 'sendrecv' });
+  pc1.createDataChannel('lf-dc');
+
+  const offer = await pc1.createOffer();
+  const lfSdp = offer.sdp.replace(/\r\n/g, '\n');
+
+  const pc2 = new RTCPeerConnection();
+  await pc2.setRemoteDescription({ type: 'offer', sdp: lfSdp });
+  const answer = await pc2.createAnswer();
+
+  const pc3 = new RTCPeerConnection();
+  const localGathered = new Promise((resolve) => {
+    pc3.onicecandidate = (e) => {
+      if (!e.candidate) resolve();
+    };
+  });
+  await pc3.setLocalDescription({ type: 'offer', sdp: lfSdp });
+  await localGathered;
+  const localHasCandidate = pc3.localDescription.sdp.includes('a=candidate:');
+
+  pc1.close();
+  pc2.close();
+  pc3.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(false, lfSdp.includes('\r\n'));
+    testing.expectEqual('answer', answer.type);
+    testing.expectEqual(true, answer.sdp.includes('m=audio '));
+    testing.expectEqual(true, answer.sdp.includes('m=video '));
+    testing.expectEqual(true, answer.sdp.includes('m=application '));
+    testing.expectEqual(true, answer.sdp.includes('a=group:BUNDLE 0 1 2\r\n'));
+    testing.expectEqual(true, localHasCandidate);
+  });
+</script>
+
+<script id=concurrent_peer_connections_and_ice_restart type=module>
+  const state = await testing.async();
+
+  const parseSdp = (sdp) => ({
+    sessionId: /^o=- (\d+) \d+ IN IP4 127\.0\.0\.1\r?$/m.exec(sdp)?.[1] ?? null,
+    fingerprint: /^a=fingerprint:sha-256 ([0-9A-F:]+)\r?$/m.exec(sdp)?.[1] ?? null,
+    ufrag: /^a=ice-ufrag:([^\r\n]+)\r?$/m.exec(sdp)?.[1] ?? null,
+    pwd: /^a=ice-pwd:([^\r\n]+)\r?$/m.exec(sdp)?.[1] ?? null,
+  });
+
+  const gatherOne = (pc, offer) => new Promise((resolve, reject) => {
+    let cand = null;
+    pc.onicecandidate = (e) => {
+      if (e.candidate) cand = e.candidate;
+      else resolve(cand);
+    };
+    pc.setLocalDescription(offer).catch(reject);
+  });
+
+  const pcA = new RTCPeerConnection();
+  const pcB = new RTCPeerConnection();
+  pcA.createDataChannel('a');
+  pcB.createDataChannel('b');
+
+  const offerA = await pcA.createOffer();
+  const offerB = await pcB.createOffer();
+  const [candA, candB] = await Promise.all([
+    gatherOne(pcA, offerA),
+    gatherOne(pcB, offerB),
+  ]);
+
+  const restartOfferA = await pcA.createOffer({ iceRestart: true });
+  const restartCandA = await gatherOne(pcA, restartOfferA);
+
+  const sdpA = parseSdp(offerA.sdp);
+  const sdpB = parseSdp(offerB.sdp);
+  const sdpRestart = parseSdp(restartOfferA.sdp);
+
+  pcA.close();
+  pcB.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(true, candA !== null && candB !== null && restartCandA !== null);
+    testing.expectEqual(true, candA.address.endsWith('.local'));
+    testing.expectEqual(candA.address, candB.address);
+    testing.expectEqual(candA.address, restartCandA.address);
+
+    testing.expectEqual(true, sdpA.sessionId !== null && sdpB.sessionId !== null && sdpA.sessionId !== sdpB.sessionId);
+    testing.expectEqual(true, sdpA.fingerprint !== null && sdpB.fingerprint !== null && sdpA.fingerprint !== sdpB.fingerprint);
+    testing.expectEqual(true, sdpA.ufrag !== null && sdpB.ufrag !== null && sdpA.ufrag !== sdpB.ufrag);
+    testing.expectEqual(true, sdpA.pwd !== null && sdpB.pwd !== null && sdpA.pwd !== sdpB.pwd);
+    testing.expectEqual(true, candA.port !== candB.port);
+    testing.expectEqual(sdpA.ufrag, candA.usernameFragment);
+    testing.expectEqual(sdpB.ufrag, candB.usernameFragment);
+
+    testing.expectEqual(sdpA.sessionId, sdpRestart.sessionId);
+    testing.expectEqual(sdpA.fingerprint, sdpRestart.fingerprint);
+    testing.expectEqual(true, sdpA.ufrag !== sdpRestart.ufrag);
+    testing.expectEqual(true, sdpA.pwd !== sdpRestart.pwd);
+    testing.expectEqual(true, candA.port !== restartCandA.port);
+    testing.expectEqual(sdpRestart.ufrag, restartCandA.usernameFragment);
+  });
+</script>
+
+<script id=long_external_ice_ufrag_gathering type=module>
+  const state = await testing.async();
+
+  const runCase = async (ufragLen) => {
+    const pc = new RTCPeerConnection();
+    pc.createDataChannel('long-ufrag');
+    const offer = await pc.createOffer();
+    const longUfrag = 'A'.repeat(ufragLen);
+    const customSdp = offer.sdp.replace(/a=ice-ufrag:[^\r\n]+/, 'a=ice-ufrag:' + longUfrag);
+
+    const events = [];
+    const states = [];
+    pc.onicegatheringstatechange = () => states.push(pc.iceGatheringState);
+    const done = new Promise((resolve) => {
+      pc.onicecandidate = (e) => {
+        events.push(e.candidate);
+        if (e.candidate === null) resolve();
+      };
+    });
+
+    await pc.setLocalDescription({ type: 'offer', sdp: customSdp });
+    await done;
+
+    const result = {
+      ufrag: longUfrag,
+      events,
+      states,
+      finalState: pc.iceGatheringState,
+      localSdp: pc.localDescription.sdp,
+    };
+    pc.close();
+    return result;
+  };
+
+  const res150 = await runCase(150);
+  const res256 = await runCase(256);
+
+  state.resolve();
+  await state.done(() => {
+    for (const r of [res150, res256]) {
+      testing.expectEqual(2, r.events.length);
+      testing.expectEqual(true, r.events[0] instanceof RTCIceCandidate);
+      testing.expectEqual(r.ufrag, r.events[0].usernameFragment);
+      testing.expectEqual(true, r.events[0].candidate.includes(' ufrag ' + r.ufrag + ' '));
+      testing.expectEqual(null, r.events[1]);
+      testing.expectEqual('complete', r.finalState);
+      testing.expectEqual(['gathering', 'complete'], r.states);
+      testing.expectEqual(true, r.localSdp.includes('a=' + r.events[0].candidate + '\r\n'));
+    }
+  });
+</script>

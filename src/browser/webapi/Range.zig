@@ -994,12 +994,13 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
 
     // The text starts inside its box's padding
     const origin = box.clientOrigin(frame);
-    return .{
+    const raw: DOMRect.Data = .{
         .x = origin.x + layout.contentStart(box, .width, owner),
         .y = origin.y + layout.contentStart(box, .height, owner),
         .width = lines.width,
         .height = lines.height(font_size),
     };
+    return lp.zenith.transform_rect.transformRectForElement(box, raw, owner, frame); // zenith-hook: fingerprint
 }
 
 fn lineWidth(box: *Node.Element, owner: *Frame) f64 {

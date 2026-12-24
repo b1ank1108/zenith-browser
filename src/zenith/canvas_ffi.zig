@@ -4,6 +4,10 @@ const color = @import("../browser/color.zig");
 const Frame = @import("../browser/Frame.zig");
 const PageGroup = @import("../browser/PageGroup.zig");
 const Session = @import("../browser/Session.zig");
+const StyleManager = @import("../browser/StyleManager.zig");
+const properties = @import("../browser/css/properties.zig");
+const shorthands = @import("../browser/css/shorthands.zig");
+const CSSStyleDeclaration = @import("../browser/webapi/css/CSSStyleDeclaration.zig");
 const Element = @import("../browser/webapi/Element.zig");
 const Allocator = std.mem.Allocator;
 
@@ -161,6 +165,10 @@ pub const ParsedFont = struct {
 };
 
 pub extern "c" fn zenith_font_exists(name_ptr: [*]const u8, name_len: usize) bool;
+pub extern "c" fn zenith_font_system_ui_family(
+    out_ptr: *[*]const u8,
+    out_len: *usize,
+) bool;
 pub extern "c" fn zenith_font_measure_text(
     text_ptr: [*]const u8,
     text_len: usize,
@@ -349,6 +357,62 @@ pub fn fontExists(name: []const u8) bool {
     return zenith_font_exists(name.ptr, name.len);
 }
 
+pub fn systemUiFontFamily() []const u8 {
+    var ptr: [*]const u8 = undefined;
+    var len: usize = 0;
+    if (!zenith_font_system_ui_family(&ptr, &len) or len == 0) {
+        return "sans-serif";
+    }
+    return ptr[0..len];
+}
+
+pub fn systemFontLonghand(id: properties.Id) ?[]const u8 {
+    return switch (id) {
+        .@"font-family" => systemUiFontFamily(),
+        .@"font-size" => "16px",
+        else => null,
+    };
+}
+
+pub fn computedFontShorthand(style: *const CSSStyleDeclaration, frame: *Frame) []const u8 {
+    const font_style = style.getKnownPropertyValue(.@"font-style", frame);
+    const font_variant = style.getKnownPropertyValue(.@"font-variant-caps", frame);
+    const font_weight = style.getKnownPropertyValue(.@"font-weight", frame);
+    const font_stretch = style.getKnownPropertyValue(.@"font-stretch", frame);
+    const font_size = style.getKnownPropertyValue(.@"font-size", frame);
+    const line_height = style.getKnownPropertyValue(.@"line-height", frame);
+    const font_family = style.getKnownPropertyValue(.@"font-family", frame);
+
+    var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+    const w = &buf.writer;
+    if (font_style.len > 0 and !std.ascii.eqlIgnoreCase(font_style, "normal")) {
+        w.writeAll(font_style) catch return "";
+        w.writeByte(' ') catch return "";
+    }
+    if (font_variant.len > 0 and !std.ascii.eqlIgnoreCase(font_variant, "normal")) {
+        w.writeAll(font_variant) catch return "";
+        w.writeByte(' ') catch return "";
+    }
+    if (font_weight.len > 0 and !std.ascii.eqlIgnoreCase(font_weight, "normal") and !std.mem.eql(u8, font_weight, "400")) {
+        w.writeAll(font_weight) catch return "";
+        w.writeByte(' ') catch return "";
+    }
+    if (font_stretch.len > 0 and !std.ascii.eqlIgnoreCase(font_stretch, "normal") and !std.mem.eql(u8, font_stretch, "100%")) {
+        w.writeAll(font_stretch) catch return "";
+        w.writeByte(' ') catch return "";
+    }
+    w.writeAll(font_size) catch return "";
+    if (line_height.len > 0 and !std.ascii.eqlIgnoreCase(line_height, "normal")) {
+        w.writeAll(" / ") catch return "";
+        w.writeAll(line_height) catch return "";
+    }
+    if (font_family.len > 0) {
+        w.writeByte(' ') catch return "";
+        w.writeAll(font_family) catch return "";
+    }
+    return buf.written();
+}
+
 pub fn measureText(
     text: []const u8,
     font: FontSpec,
@@ -509,12 +573,20 @@ fn encodePngSliceAsDataURL(allocator: Allocator, png_bytes: []const u8) ![]u8 {
     return out;
 }
 
-fn lookupFontProp(el: *Element, owner: *Frame, use_cascade: bool, comptime prop: anytype, comptime attr_name: []const u8) ?[]const u8 {
+fn lookupInlineFontProp(el: *Element, style_manager: *StyleManager, comptime prop: properties.Id) ?[]const u8 {
+    if (style_manager.inlineStyleValue(el, prop)) |v| return v;
+    if (style_manager.inlineStyleValue(el, .font)) |shorthand_val| {
+        return shorthands.longhand(.font, prop, shorthand_val);
+    }
+    return null;
+}
+
+fn lookupFontProp(el: *Element, owner: *Frame, use_cascade: bool, comptime prop: properties.Id, comptime attr_name: []const u8) ?[]const u8 {
     const style_manager = &owner._style_manager;
     const raw = (if (use_cascade)
         style_manager.cascadedValue(owner.local_arena, el, prop)
     else
-        style_manager.inlineStyleValue(el, prop)) orelse
+        lookupInlineFontProp(el, style_manager, prop)) orelse
         if (el._namespace == .svg) el.getAttributeSafe(comptime .wrap(attr_name)) else null;
     const v = raw orelse return null;
     const trimmed = std.mem.trim(u8, v, " \t\r\n");
@@ -1135,4 +1207,112 @@ test "zenith.canvas_ffi: JS WebAPI Canvas 2D, FontFace/FontFaceSet, DOMRect, and
         \\  return true;
         \\})()
     );
+}
+
+test "zenith.canvas_ffi: Liberation baseline triad and CSS system font resolution" {
+    const sys_fam = systemUiFontFamily();
+    try std_testing.expect(sys_fam.len > 0);
+    try std_testing.expect(fontExists(sys_fam));
+    var lower_buf: [128]u8 = undefined;
+    const lower_len = @min(sys_fam.len, lower_buf.len);
+    const sys_lower = std.ascii.lowerString(lower_buf[0..lower_len], sys_fam[0..lower_len]);
+    try std_testing.expect(std.mem.find(u8, sys_lower, "times new roman") == null);
+
+    for ([_][]const u8{ "caption", "icon", "menu", "message-box", "small-caption", "status-bar" }) |kw| {
+        try std_testing.expectEqualStrings(sys_fam, shorthands.longhand(.font, .@"font-family", kw).?);
+        try std_testing.expectEqualStrings("16px", shorthands.longhand(.font, .@"font-size", kw).?);
+        try std_testing.expectEqualStrings("normal", shorthands.longhand(.font, .@"font-style", kw).?);
+        try std_testing.expectEqualStrings("400", shorthands.longhand(.font, .@"font-weight", kw).?);
+    }
+    try std_testing.expectEqual(@as(?[]const u8, null), shorthands.longhand(.font, .@"font-family", "caption extra"));
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try expectJs(frame,
+        \\(() => {
+        \\  for (const fam of ['Liberation Sans', 'Liberation Serif', 'Liberation Mono']) {
+        \\    if (document.fonts.check(`16px "${fam}"`) !== true) return false;
+        \\  }
+        \\  if (document.fonts.check('16px "FakeFont12345"') !== false) return false;
+        \\
+        \\  window.__lib_loaded = 0;
+        \\  for (const fam of ['Liberation Sans', 'Liberation Serif', 'Liberation Mono']) {
+        \\    const face = new FontFace(fam, `local("${fam}")`);
+        \\    face.load().then(f => { if (f === face && f.status === 'loaded') window.__lib_loaded++; });
+        \\  }
+        \\
+        \\  const ctx = document.createElement('canvas').getContext('2d');
+        \\  const sample = 'mmmmmmmmmmlli';
+        \\  ctx.font = '72px "DejaVu Sans"';
+        \\  const wDejaVu = ctx.measureText(sample).width;
+        \\  ctx.font = '72px "Liberation Sans"';
+        \\  const wLibSans = ctx.measureText(sample).width;
+        \\  ctx.font = '72px "Liberation Serif"';
+        \\  const wLibSerif = ctx.measureText(sample).width;
+        \\  ctx.font = '72px "Liberation Mono"';
+        \\  const wLibMono = ctx.measureText(sample).width;
+        \\  if (Math.abs(wLibSans - wDejaVu) < 10) return false;
+        \\  if (Math.abs(wLibSerif - wLibSans) < 5) return false;
+        \\  if (Math.abs(wLibMono - wLibSans) < 10) return false;
+        \\
+        \\  const root = document.body || document.documentElement || document.appendChild(document.createElement('html'));
+        \\  const host = document.createElement('div');
+        \\  host.style.cssText = 'font-family: monospace; font-size: 32px; font-style: italic; font-weight: 700;';
+        \\  root.appendChild(host);
+        \\
+        \\  const plain = document.createElement('div');
+        \\  root.appendChild(plain);
+        \\  const plainCs = getComputedStyle(plain);
+        \\  if (!plainCs.fontFamily || plainCs.fontFamily.toLowerCase().includes('times new roman')) return false;
+        \\  if (document.fonts.check(`16px ${plainCs.fontFamily}`) !== true) return false;
+        \\  if (plainCs.font !== `16px ${plainCs.fontFamily}`) return false;
+        \\
+        \\  const keywords = ['caption', 'icon', 'menu', 'message-box', 'small-caption', 'status-bar', 'CAPTION'];
+        \\  for (const kw of keywords) {
+        \\    const el = document.createElement('span');
+        \\    el.textContent = 'System UI Sample';
+        \\    el.style.font = kw;
+        \\    host.appendChild(el);
+        \\    const cs = getComputedStyle(el);
+        \\    if (!cs.fontFamily || cs.fontFamily.toLowerCase().includes('times new roman')) return false;
+        \\    if (cs.fontFamily === 'monospace') return false;
+        \\    if (document.fonts.check(`16px ${cs.fontFamily}`) !== true) return false;
+        \\    if (cs.fontSize !== '16px') return false;
+        \\    if (cs.fontStyle !== 'normal' || cs.fontWeight !== '400') return false;
+        \\    if (cs.font !== `16px ${cs.fontFamily}`) return false;
+        \\
+        \\    const rootSpan = document.createElement('span');
+        \\    rootSpan.textContent = 'System UI Sample';
+        \\    rootSpan.style.font = kw;
+        \\    root.appendChild(rootSpan);
+        \\    ctx.font = `${cs.fontSize} ${cs.fontFamily}`;
+        \\    const expectedW = ctx.measureText(rootSpan.textContent).width;
+        \\    if (Math.abs(rootSpan.getBoundingClientRect().width - expectedW) > 0.5) return false;
+        \\    rootSpan.remove();
+        \\  }
+        \\
+        \\  const styleEl = document.createElement('style');
+        \\  styleEl.textContent = '#sys-sheet { font: menu; }';
+        \\  root.appendChild(styleEl);
+        \\  const sheetEl = document.createElement('div');
+        \\  sheetEl.id = 'sys-sheet';
+        \\  host.appendChild(sheetEl);
+        \\  const sheetCs = getComputedStyle(sheetEl);
+        \\  if (!sheetCs.fontFamily || sheetCs.fontFamily.toLowerCase().includes('times new roman')) return false;
+        \\  if (sheetCs.fontSize !== '16px' || sheetCs.font !== `16px ${sheetCs.fontFamily}`) return false;
+        \\
+        \\  const invalid = document.createElement('div');
+        \\  invalid.style.font = '14px serif';
+        \\  invalid.style.font = 'caption bogus';
+        \\  if (getComputedStyle(invalid).fontFamily !== 'serif') return false;
+        \\
+        \\  styleEl.remove();
+        \\  host.remove();
+        \\  plain.remove();
+        \\  return true;
+        \\})()
+    );
+    runMicrotasks(frame);
+    try expectJs(frame, "window.__lib_loaded === 3");
 }
