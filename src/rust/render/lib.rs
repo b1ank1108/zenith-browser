@@ -1223,7 +1223,7 @@ pub(crate) struct Marker {
 /// The bundled faces: (file, PostScript-ish name, monospace). parley hands
 /// back the same `&'static [u8]` it was registered with, so a face is
 /// identified by its data pointer.
-pub(crate) static FONTS: [(&[u8], &str, bool); 4] = [
+pub(crate) static FONTS: [(&[u8], &str, bool); 7] = [ // zenith-hook: fonts
     (include_bytes!("fonts/DejaVuSans.ttf"), "DejaVuSans", false),
     (
         include_bytes!("fonts/DejaVuSans-Bold.ttf"),
@@ -1240,6 +1240,9 @@ pub(crate) static FONTS: [(&[u8], &str, bool); 4] = [
         "DejaVuSansMono-Bold",
         true,
     ),
+    (include_bytes!("fonts/LiberationSans-Regular.ttf"), "LiberationSans", false), // zenith-hook: fonts
+    (include_bytes!("fonts/LiberationSerif-Regular.ttf"), "LiberationSerif", false), // zenith-hook: fonts
+    (include_bytes!("fonts/LiberationMono-Regular.ttf"), "LiberationMono", true), // zenith-hook: fonts
 ];
 
 /// (font_size, weight, space_before, space_after, line_height)

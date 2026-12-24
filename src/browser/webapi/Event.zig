@@ -119,6 +119,7 @@ pub const Type = union(enum) {
     security_policy_violation_event: *@import("event/SecurityPolicyViolationEvent.zig"),
     offline_audio_completion_event: *@import("webaudio/OfflineAudioCompletionEvent.zig"),
     payment_request_update_event: *@import("payment/PaymentRequestUpdateEvent.zig"),
+    rtc_peer_connection_ice_event: *@import("../../zenith/webrtc.zig").RTCPeerConnectionIceEvent, // zenith-hook: fingerprint
     tool_activated_event: *@import("event/ToolEvent.zig").ToolActivatedEvent,
     tool_cancel_event: *@import("event/ToolEvent.zig").ToolCancelEvent,
 };
@@ -300,6 +301,7 @@ pub fn is(self: *Event, comptime T: type) ?*T {
         .task_priority_change_event => |e| return if (T == @import("event/TaskPriorityChangeEvent.zig")) e else null,
         .security_policy_violation_event => |e| return if (T == @import("event/SecurityPolicyViolationEvent.zig")) e else null,
         .offline_audio_completion_event => |e| return if (T == @import("webaudio/OfflineAudioCompletionEvent.zig")) e else null,
+        .rtc_peer_connection_ice_event => |e| return if (T == @import("../../zenith/webrtc.zig").RTCPeerConnectionIceEvent) e else null, // zenith-hook: fingerprint
         .tool_activated_event => |e| return if (T == @import("event/ToolEvent.zig").ToolActivatedEvent) e else null,
         .tool_cancel_event => |e| return if (T == @import("event/ToolEvent.zig").ToolCancelEvent) e else null,
         .ui_event => |e| {

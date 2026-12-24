@@ -22,6 +22,7 @@
 //! `bold` stays `bold`, as a sheet's own `font-weight: bold` does.
 
 const std = @import("std");
+const lp = @import("lightpanda"); // zenith-hook: fonts
 
 const color = @import("../color.zig");
 const grammar = @import("grammar.zig");
@@ -228,8 +229,8 @@ fn font(id: Id, value: []const u8) ?[]const u8 {
     var it: grammar.Components = .init(value);
     var c = it.next() orelse return null;
     if (c.isKeyword(&system_fonts)) {
-        // What a system font sets isn't known: as if it set nothing
-        return if (it.next() == null) initial(id) else null;
+        if (it.next() != null) return null;
+        return lp.zenith.canvas_ffi.systemFontLonghand(id) orelse initial(id); // zenith-hook: fonts
     }
 
     var prefixes: u8 = 0;

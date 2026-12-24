@@ -60,6 +60,8 @@ struct SharedFontBase {
     collection: Collection,
     source_cache: SourceCache,
     known_families: HashSet<String>,
+    system_ui_family: String,
+    system_ui_css_family: String,
 }
 
 static SHARED_FONTS: OnceLock<SharedFontBase> = OnceLock::new();
@@ -120,34 +122,113 @@ fn find_families(collection: &mut Collection, names: &[&str]) -> Vec<FamilyId> {
     out
 }
 
-fn register_bundled_baseline_fonts(collection: &mut Collection) -> (Option<fontique::FamilyId>, Option<fontique::FamilyId>) {
-    let mut sans_bundled = None;
-    let mut mono_bundled = None;
-    for (idx, (bytes, _, is_mono)) in FONTS.iter().enumerate() {
+struct BundledFamilies {
+    sans: Option<FamilyId>,
+    serif: Option<FamilyId>,
+    mono: Option<FamilyId>,
+}
+
+fn register_bundled_baseline_fonts(collection: &mut Collection) -> BundledFamilies {
+    let mut out = BundledFamilies {
+        sans: None,
+        serif: None,
+        mono: None,
+    };
+    for (idx, (bytes, name, is_mono)) in FONTS.iter().enumerate() {
         let registered = collection.register_fonts(Blob::new(Arc::new(*bytes)), None);
         if let Some((fam_id, _)) = registered.first() {
             if idx == 0 && !is_mono {
-                sans_bundled = Some(*fam_id);
-            } else if *is_mono && mono_bundled.is_none() {
-                mono_bundled = Some(*fam_id);
+                out.sans = Some(*fam_id);
+            } else if *is_mono && out.mono.is_none() {
+                out.mono = Some(*fam_id);
+            } else if name.contains("Serif") && out.serif.is_none() {
+                out.serif = Some(*fam_id);
             }
         }
     }
-    (sans_bundled, mono_bundled)
+    out
 }
 
-fn shared_fonts() -> &'static SharedFontBase {
-    SHARED_FONTS.get_or_init(|| {
+fn is_simple_css_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn format_css_font_family(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return "sans-serif".to_owned();
+    }
+    if is_simple_css_ident(trimmed) {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 2);
+    out.push('"');
+    for ch in trimmed.chars() {
+        if ch == '\\' || ch == '"' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+fn preferred_sans_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "Helvetica Neue",
+            "Helvetica",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "FreeSans",
+            "Noto Sans",
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[
+            "Segoe UI",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "FreeSans",
+            "Noto Sans",
+        ]
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        &[
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+            "Ubuntu",
+            "FreeSans",
+            "Arial",
+            "Helvetica",
+        ]
+    }
+}
+
+impl SharedFontBase {
+    fn init_with_dirs(dirs: &[PathBuf]) -> Self {
         let mut collection = Collection::new(CollectionOptions {
             shared: true,
             system_fonts: false,
         });
 
-        let (sans_bundled, mono_bundled) = register_bundled_baseline_fonts(&mut collection);
+        let bundled = register_bundled_baseline_fonts(&mut collection);
 
-        let dirs = system_font_dirs();
         if !dirs.is_empty() {
-            collection.load_fonts_from_paths(&dirs);
+            collection.load_fonts_from_paths(dirs);
         }
 
         let known_families: HashSet<String> = collection
@@ -175,18 +256,8 @@ fn shared_fonts() -> &'static SharedFontBase {
             ],
         );
 
-        let mut sans_ids = find_families(
-            &mut collection,
-            &[
-                "DejaVu Sans",
-                "Liberation Sans",
-                "FreeSans",
-                "Noto Sans",
-                "Arial",
-                "Helvetica",
-            ],
-        );
-        if let Some(id) = sans_bundled {
+        let mut sans_ids = find_families(&mut collection, preferred_sans_candidates());
+        if let Some(id) = bundled.sans {
             if !sans_ids.contains(&id) {
                 sans_ids.insert(0, id);
             }
@@ -200,14 +271,19 @@ fn shared_fonts() -> &'static SharedFontBase {
         let mut serif_ids = find_families(
             &mut collection,
             &[
-                "FreeSerif",
                 "DejaVu Serif",
                 "Liberation Serif",
+                "FreeSerif",
                 "Noto Serif",
                 "Times New Roman",
                 "Georgia",
             ],
         );
+        if let Some(id) = bundled.serif {
+            if !serif_ids.contains(&id) {
+                serif_ids.insert(0, id);
+            }
+        }
         for id in sans_ids.iter() {
             if !serif_ids.contains(id) {
                 serif_ids.push(*id);
@@ -221,10 +297,11 @@ fn shared_fonts() -> &'static SharedFontBase {
                 "Liberation Mono",
                 "FreeMono",
                 "Noto Sans Mono",
+                "Ubuntu Mono",
                 "Courier New",
             ],
         );
-        if let Some(id) = mono_bundled {
+        if let Some(id) = bundled.mono {
             if !mono_ids.contains(&id) {
                 mono_ids.insert(0, id);
             }
@@ -234,6 +311,13 @@ fn shared_fonts() -> &'static SharedFontBase {
                 mono_ids.push(*id);
             }
         }
+
+        let system_ui_family = sans_ids
+            .first()
+            .and_then(|&id| collection.family_name(id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| "sans-serif".to_owned());
+        let system_ui_css_family = format_css_font_family(&system_ui_family);
 
         collection.set_generic_families(GenericFamily::SansSerif, sans_ids.iter().copied());
         collection.set_generic_families(GenericFamily::SystemUi, sans_ids.iter().copied());
@@ -257,8 +341,22 @@ fn shared_fonts() -> &'static SharedFontBase {
             collection,
             source_cache: SourceCache::new_shared(),
             known_families,
+            system_ui_family,
+            system_ui_css_family,
         }
-    })
+    }
+}
+
+fn shared_fonts() -> &'static SharedFontBase {
+    SHARED_FONTS.get_or_init(|| SharedFontBase::init_with_dirs(&system_font_dirs()))
+}
+
+pub fn system_ui_family() -> &'static str {
+    shared_fonts().system_ui_family.as_str()
+}
+
+pub fn system_ui_css_family() -> &'static str {
+    shared_fonts().system_ui_css_family.as_str()
 }
 
 pub(crate) fn new_font_context() -> FontContext {
@@ -765,6 +863,29 @@ pub unsafe extern "C" fn zenith_font_exists(name_ptr: *const u8, name_len: usize
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn zenith_font_system_ui_family(
+    out_ptr: *mut *const u8,
+    out_len: *mut usize,
+) -> bool {
+    if out_ptr.is_null() || out_len.is_null() {
+        return false;
+    }
+    match std::panic::catch_unwind(system_ui_css_family) {
+        Ok(s) => {
+            *out_ptr = s.as_ptr();
+            *out_len = s.len();
+            true
+        }
+        Err(_) => {
+            let fallback = b"sans-serif";
+            *out_ptr = fallback.as_ptr();
+            *out_len = fallback.len();
+            false
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn zenith_font_measure_text(
     text_ptr: *const u8,
     text_len: usize,
@@ -957,6 +1078,90 @@ mod tests {
         assert!(!font_exists("FakeFont12345"));
         assert!(!font_exists("LightpandaMissingFont"));
         assert!(!font_exists(""));
+    }
+
+    #[test]
+    fn bundled_baseline_includes_liberation_triad_without_system_dirs() {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: true,
+            system_fonts: false,
+        });
+        let _ = register_bundled_baseline_fonts(&mut collection);
+        let names: HashSet<String> = collection
+            .family_names()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .collect();
+        for required in [
+            "dejavu sans",
+            "dejavu sans mono",
+            "liberation sans",
+            "liberation serif",
+            "liberation mono",
+        ] {
+            assert!(
+                names.contains(required),
+                "bundled baseline missing {required}; got {names:?}"
+            );
+        }
+        assert!(!names.contains("times new roman"));
+        assert!(!names.contains("fakefont12345"));
+    }
+
+    #[test]
+    fn bundled_only_base_resolves_serif_and_distinct_liberation_metrics() {
+        let base = SharedFontBase::init_with_dirs(&[]);
+        assert_eq!(base.system_ui_family, "DejaVu Sans");
+        assert_eq!(base.system_ui_css_family, "\"DejaVu Sans\"");
+
+        let mut eng = MetricsEngine {
+            fcx: FontContext {
+                collection: base.collection.clone(),
+                source_cache: base.source_cache.clone(),
+            },
+            lcx: LayoutContext::new(),
+            width_cache: HashMap::new(),
+        };
+
+        let sample = "mmmmmmmmmmlli";
+        let w_dejavu = eng.measure_width(sample, "'DejaVu Sans'", 72.0, 400.0, false);
+        let w_lib_sans = eng.measure_width(sample, "'Liberation Sans'", 72.0, 400.0, false);
+        let w_lib_serif = eng.measure_width(sample, "'Liberation Serif'", 72.0, 400.0, false);
+        let w_lib_mono = eng.measure_width(sample, "'Liberation Mono'", 72.0, 400.0, false);
+        let w_serif_generic = eng.measure_width(sample, "serif", 72.0, 400.0, false);
+
+        assert!((w_lib_sans - w_dejavu).abs() > 10.0, "Liberation Sans ({w_lib_sans}) must differ from DejaVu Sans ({w_dejavu})");
+        assert!((w_lib_serif - w_lib_sans).abs() > 5.0, "Liberation Serif ({w_lib_serif}) must differ from Liberation Sans ({w_lib_sans})");
+        assert!((w_serif_generic - w_lib_serif).abs() < 0.01, "bundled-only generic serif ({w_serif_generic}) must resolve to Liberation Serif ({w_lib_serif})");
+
+        let m_mono = eng.measure_width("m", "'Liberation Mono'", 24.0, 400.0, false);
+        let i_mono = eng.measure_width("i", "'Liberation Mono'", 24.0, 400.0, false);
+        assert!((m_mono - i_mono).abs() < 0.01, "Liberation Mono must be fixed-pitch: m={m_mono}, i={i_mono}");
+        assert!((w_lib_mono - w_lib_sans).abs() > 10.0);
+    }
+
+    #[test]
+    fn system_ui_family_and_ffi_resolve_loaded_sans_font() {
+        let fam = system_ui_family();
+        let css = system_ui_css_family();
+        assert!(!fam.is_empty());
+        assert!(font_exists(fam), "system_ui_family {fam:?} must be loaded");
+        assert!(font_exists(css), "system_ui_css_family {css:?} must be loaded");
+        assert!(!fam.eq_ignore_ascii_case("times new roman"));
+        assert!(!css.to_ascii_lowercase().contains("times new roman"));
+
+        assert_eq!(format_css_font_family("DejaVu Sans"), "\"DejaVu Sans\"");
+        assert_eq!(format_css_font_family("Ubuntu"), "Ubuntu");
+        assert_eq!(format_css_font_family("sans-serif"), "sans-serif");
+        assert_eq!(format_css_font_family(""), "sans-serif");
+
+        let mut ptr: *const u8 = std::ptr::null();
+        let mut len: usize = 0;
+        let ok = unsafe { zenith_font_system_ui_family(&mut ptr, &mut len) };
+        assert!(ok);
+        assert!(!ptr.is_null() && len > 0);
+        let ffi_slice = unsafe { std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap() };
+        assert_eq!(ffi_slice, css);
+        assert!(!unsafe { zenith_font_system_ui_family(std::ptr::null_mut(), &mut len) });
     }
 
     #[test]
