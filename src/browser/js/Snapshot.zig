@@ -351,6 +351,13 @@ fn createSnapshotContext(
                     var maybe_alias_result: v8.MaybeBool = undefined;
                     v8.v8__Object__DefineOwnProperty(global_obj, context, v8_alias_name, @ptrCast(alias_func), v8.DontEnum, &maybe_alias_result);
                 }
+
+                if (@hasDecl(JsApi.Meta, "window_alias")) { // zenith-hook: fingerprint
+                    const alias = JsApi.Meta.window_alias;
+                    const v8_alias_name = v8.v8__String__NewFromUtf8(isolate, alias.ptr, v8.kNormal, @intCast(alias.len));
+                    var maybe_alias_result: v8.MaybeBool = undefined;
+                    v8.v8__Object__DefineOwnProperty(global_obj, context, v8_alias_name, func, v8.DontEnum, &maybe_alias_result);
+                }
             }
 
             // WebIDL [Exposed=...] gating. Members are installed on the shared
