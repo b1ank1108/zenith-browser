@@ -67,7 +67,7 @@ All custom capabilities live under `src/zenith/`, delivering native Chrome-align
 
 ## Live Anti-Detect Verification
 
-Measured on unmodified public detectors (`Linux x86_64`, `ReleaseSmall` binary `1.1.0-dev.10+5986f4c`, single datacenter dual-stack IP). `zenith-browser` aligns standard browser protocols and WebAPIs and **never implements CAPTCHA or Cloudflare Turnstile bypasses**.
+Measured on unmodified public detectors (`Linux x86_64`, `ReleaseSmall` binary `1.1.0-dev.13+239320f`, single datacenter dual-stack IP). `zenith-browser` aligns standard browser protocols and WebAPIs and **never implements CAPTCHA or Cloudflare Turnstile bypasses**.
 
 | Detector | Observed Result | Notes & Scope |
 | :--- | :--- | :--- |

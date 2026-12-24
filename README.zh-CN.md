@@ -67,7 +67,7 @@
 
 ## 公网反检测实测
 
-以下结果均基于**未修改的公网检测页面**实机采集（`Linux x86_64`，`ReleaseSmall` 二进制 `1.1.0-dev.10+5986f4c`，单机房双栈出口 IP）。本项目仅对齐标准浏览器协议与 WebAPI，**不做任何 CAPTCHA 或 Cloudflare Turnstile 挑战绕过**。
+以下结果均基于**未修改的公网检测页面**实机采集（`Linux x86_64`，`ReleaseSmall` 二进制 `1.1.0-dev.13+239320f`，单机房双栈出口 IP）。本项目仅对齐标准浏览器协议与 WebAPI，**不做任何 CAPTCHA 或 Cloudflare Turnstile 挑战绕过**。
 
 | 检测站 | 实测结果 | 口径与边界说明 |
 | :--- | :--- | :--- |
