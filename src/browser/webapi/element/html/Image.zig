@@ -58,7 +58,6 @@ _natural_height: u32 = 0,
 _selected_hash: u64 = 0,
 _has_selected_source: bool = false, // zenith-hook: fingerprint
 _has_alt_text: bool = false, // zenith-hook: fingerprint
-_sized_placeholder: bool = false, // zenith-hook: fingerprint
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
@@ -308,11 +307,11 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
         return;
     }
 
+    const was_placeholder = self.isBrokenPlaceholder(frame); // zenith-hook: fingerprint
     self._generation +%= 1;
     self._complete = true;
     self._broken = false;
-    if (self._sized_placeholder) { // zenith-hook: fingerprint
-        self._sized_placeholder = false;
+    if (was_placeholder) {
         Frame.change.imageSized(self.asElement(), frame);
     }
 
@@ -352,14 +351,12 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
 
 /// Its box and aspect ratio follow its natural size: a change restyles it.
 pub fn setNaturalSize(self: *Image, width: u32, height: u32, frame: *Frame) void {
-    const placeholder = self.isBrokenPlaceholder(frame); // zenith-hook: fingerprint
-    if (width == self._natural_width and height == self._natural_height and placeholder == self._sized_placeholder) {
-        return;
-    }
+    const size_changed = width != self._natural_width or height != self._natural_height;
     self._natural_width = width;
     self._natural_height = height;
-    self._sized_placeholder = placeholder;
-    Frame.change.imageSized(self.asElement(), frame);
+    if (size_changed or self.isBrokenPlaceholder(frame)) { // zenith-hook: fingerprint
+        Frame.change.imageSized(self.asElement(), frame);
+    }
 }
 
 /// An insertion or <picture> mutation: only restart the load if it changed the
@@ -717,9 +714,7 @@ pub const Build = struct {
 
     pub fn attributeChange(element: *Element, name: String, value: String, frame: *Frame) !void {
         if (name.eql(comptime .wrap("alt"))) { // zenith-hook: fingerprint
-            const img = element.as(Image);
-            img._has_alt_text = value.str().len > 0;
-            syncBrokenPlaceholderLayout(img, frame);
+            updateAltText(element.as(Image), value.str().len > 0, frame);
             return;
         }
         if (!isSourceAttribute(name)) {
@@ -732,9 +727,7 @@ pub const Build = struct {
     // has to be invalidated.
     pub fn attributeRemove(element: *Element, name: String, frame: *Frame) !void {
         if (name.eql(comptime .wrap("alt"))) { // zenith-hook: fingerprint
-            const img = element.as(Image);
-            img._has_alt_text = false;
-            syncBrokenPlaceholderLayout(img, frame);
+            updateAltText(element.as(Image), false, frame);
             return;
         }
         if (!isSourceAttribute(name)) {
@@ -744,13 +737,13 @@ pub const Build = struct {
     }
 
     pub fn cloned(source: *Element, target: *Element, _: bool, _: *Frame) !void { // zenith-hook: fingerprint
-        target.as(Image)._has_alt_text = source.as(Image)._has_alt_text;
+        target.as(Image)._has_alt_text = hasAltText(source);
     }
 
-    fn syncBrokenPlaceholderLayout(img: *Image, frame: *Frame) void {
-        const placeholder = img.isBrokenPlaceholder(frame);
-        if (placeholder != img._sized_placeholder) {
-            img._sized_placeholder = placeholder;
+    fn updateAltText(img: *Image, has_alt: bool, frame: *Frame) void {
+        const was_placeholder = img.isBrokenPlaceholder(frame);
+        img._has_alt_text = has_alt;
+        if (was_placeholder != img.isBrokenPlaceholder(frame)) {
             Frame.change.imageSized(img.asElement(), frame);
         }
     }
@@ -817,7 +810,7 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    broken.alt = '';
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'EMPTY_ALT:' + snap(broken));
             \\    broken.alt = 'Missing';
-            \\    if (broken.width !== 0 || broken.height !== 0) return (window.__imgDone = 'WITH_ALT:' + snap(broken));
+            \\    if (broken.width !== 0 || broken.height !== 0 || broken.getBoundingClientRect().width === 16 || broken.getBoundingClientRect().height === 16) return (window.__imgDone = 'WITH_ALT:' + snap(broken));
             \\    broken.removeAttribute('alt');
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'CLEARED_ALT:' + snap(broken));
             \\
@@ -825,9 +818,18 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    if (eOk !== 'load' || broken.width !== 1000 || broken.naturalWidth !== 1000) return (window.__imgDone = 'RELOAD_OK:' + snap(broken));
             \\    const eFail = await waitSettle(broken, '/images/404.png?p3');
             \\    if (eFail !== 'error' || snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'RELOAD_FAIL:' + snap(broken));
+            \\    broken.alt = 'Missing';
+            \\    if (broken.width !== 0 || broken.height !== 0 || broken.getBoundingClientRect().width === 16 || broken.getBoundingClientRect().height === 16) return (window.__imgDone = 'RELOAD_FAIL_ALT:' + snap(broken));
+            \\    broken.removeAttribute('alt');
+            \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'RELOAD_FAIL_CLEARED_ALT:' + snap(broken));
+            \\
+            \\    const eOk2 = await waitSettle(broken, '/images/ok.png?p3b');
+            \\    if (eOk2 !== 'load' || broken.width !== 1000 || broken.naturalWidth !== 1000) return (window.__imgDone = 'RELOAD_OK2:' + snap(broken));
+            \\    const eFail2 = await waitSettle(broken, '/images/404.png?p3c');
+            \\    if (eFail2 !== 'error' || snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'RELOAD_FAIL2:' + snap(broken));
             \\
             \\    broken.removeAttribute('src');
-            \\    if (broken.width !== 0 || broken.height !== 0) return (window.__imgDone = 'REMOVED_SRC:' + snap(broken));
+            \\    if (broken.width !== 0 || broken.height !== 0 || broken.getBoundingClientRect().width === 16 || broken.getBoundingClientRect().height === 16) return (window.__imgDone = 'REMOVED_SRC:' + snap(broken));
             \\    await waitSettle(broken, '/images/404.png?p4');
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BEFORE_DETACH:' + snap(broken));
             \\    broken.remove();
@@ -837,6 +839,18 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    await waitSettle(detached, '/images/404.png?p5');
             \\    if (detached.width !== 0 || detached.height !== 0 || detached.naturalWidth !== 0 || detached.naturalHeight !== 0 || !detached.complete || detached.getBoundingClientRect().width === 16) {
             \\      return (window.__imgDone = 'DETACHED:' + snap(detached));
+            \\    }
+            \\    document.body.appendChild(detached);
+            \\    if (snap(detached) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'ATTACHED_AFTER_FAIL:' + snap(detached));
+            \\    detached.alt = 'Missing';
+            \\    if (detached.width !== 0 || detached.height !== 0 || detached.getBoundingClientRect().width === 16 || detached.getBoundingClientRect().height === 16) {
+            \\      return (window.__imgDone = 'ATTACHED_FAIL_ALT:' + snap(detached));
+            \\    }
+            \\    detached.removeAttribute('alt');
+            \\    if (snap(detached) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'ATTACHED_FAIL_CLEARED_ALT:' + snap(detached));
+            \\    detached.removeAttribute('src');
+            \\    if (detached.width !== 0 || detached.height !== 0 || detached.getBoundingClientRect().width === 16 || detached.getBoundingClientRect().height === 16) {
+            \\      return (window.__imgDone = 'ATTACHED_FAIL_REMOVED_SRC:' + snap(detached));
             \\    }
             \\    const fresh = new Image();
             \\    if (fresh.width !== 0 || fresh.height !== 0 || fresh.naturalWidth !== 0 || !fresh.complete) return (window.__imgDone = 'NEW_IMAGE');

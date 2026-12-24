@@ -106,6 +106,11 @@ fn transformRectImpl(
         }
     }
     if (!any_transform) {
+        for (chain) |el| {
+            if (el._flags.has_inline_style) {
+                return stripLayoutFoldedTranslateX(box, raw_rect, owner, frame);
+            }
+        }
         return raw_rect;
     }
 
@@ -500,14 +505,19 @@ fn parseIndividualRotate(raw: []const u8) ?Mat4 {
         return null;
     }
     if (n == 4) {
-        const ax, const ay, const az, const angle_tok = if (parseAngleDeg(tokens[0]) != null)
-            .{ tokens[1], tokens[2], tokens[3], tokens[0] }
-        else
-            .{ tokens[0], tokens[1], tokens[2], tokens[3] };
-        const x = parseNumber(ax) orelse return null;
-        const y = parseNumber(ay) orelse return null;
-        const z = parseNumber(az) orelse return null;
-        const deg = parseAngleDeg(angle_tok) orelse return null;
+        if (parseNumber(tokens[0])) |x| {
+            if (parseNumber(tokens[1])) |y| {
+                if (parseNumber(tokens[2])) |z| {
+                    if (parseAngleDeg(tokens[3])) |deg| {
+                        return DOMMatrixReadOnly.axisAngleMatrix(x, y, z, deg);
+                    }
+                }
+            }
+        }
+        const deg = parseAngleDeg(tokens[0]) orelse return null;
+        const x = parseNumber(tokens[1]) orelse return null;
+        const y = parseNumber(tokens[2]) orelse return null;
+        const z = parseNumber(tokens[3]) orelse return null;
         return DOMMatrixReadOnly.axisAngleMatrix(x, y, z, deg);
     }
     return null;
@@ -1157,6 +1167,105 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\  if (sr.x !== sr.y || sr.width !== sr.height || sr.right - sr.left !== sr.width || sr.bottom - sr.top !== sr.height) {
         \\    return 'BAD_SYM:' + [sr.x, sr.y, sr.width, sr.height].join(',');
         \\  }
+        \\  return 'OK';
+        \\})()
+    );
+    defer testing.allocator.free(result);
+    try testing.expectString("OK", result);
+}
+
+test "zenith.transform_rect: individual rotate 4-token axis-angle order" {
+    const page = try testing.pageTest("runner/runner1.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const result = try evalString(frame, testing.allocator,
+        \\(() => {
+        \\  const close = (a, b, tol = 1e-3) => Math.abs(a - b) <= tol;
+        \\  const mk = (css) => {
+        \\    const d = document.createElement('div');
+        \\    d.style.cssText = 'position:absolute;left:100px;top:100px;width:80px;height:40px;' + css;
+        \\    document.body.appendChild(d);
+        \\    return d.getBoundingClientRect();
+        \\  };
+        \\
+        \\  const rz = mk('rotate:0 0 1 90deg');
+        \\  if (!close(rz.width, 40) || !close(rz.height, 80) || !close(rz.x, 120) || !close(rz.y, 80)) {
+        \\    return 'BAD_Z:' + [rz.x, rz.y, rz.width, rz.height].join(',');
+        \\  }
+        \\  const ry = mk('rotate:0 1 0 60deg');
+        \\  if (!close(ry.width, 40) || !close(ry.height, 40) || !close(ry.x, 120) || !close(ry.y, 100)) {
+        \\    return 'BAD_Y:' + [ry.x, ry.y, ry.width, ry.height].join(',');
+        \\  }
+        \\  const rx = mk('rotate:1 0 0 60deg');
+        \\  if (!close(rx.width, 80) || !close(rx.height, 20) || !close(rx.x, 100) || !close(rx.y, 110)) {
+        \\    return 'BAD_X:' + [rx.x, rx.y, rx.width, rx.height].join(',');
+        \\  }
+        \\  const rzLead = mk('rotate:90deg 0 0 1');
+        \\  if (!close(rzLead.width, 40) || !close(rzLead.height, 80) || !close(rzLead.x, 120) || !close(rzLead.y, 80)) {
+        \\    return 'BAD_Z_LEAD:' + [rzLead.x, rzLead.y, rzLead.width, rzLead.height].join(',');
+        \\  }
+        \\  return 'OK';
+        \\})()
+    );
+    defer testing.allocator.free(result);
+    try testing.expectString("OK", result);
+}
+
+test "zenith.transform_rect: stylesheet transform none !important overrides inline translateX" {
+    const page = try testing.pageTest("runner/runner1.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const result = try evalString(frame, testing.allocator,
+        \\(() => {
+        \\  const close = (a, b, tol = 1e-3) => Math.abs(a - b) <= tol;
+        \\  const style = document.createElement('style');
+        \\  style.textContent = `
+        \\    .override-none { transform: none !important; }
+        \\    .override-initial { transform: initial !important; }
+        \\  `;
+        \\  document.head.appendChild(style);
+        \\
+        \\  const el = document.createElement('div');
+        \\  el.className = 'override-none';
+        \\  el.style.cssText = 'position:absolute;left:100px;top:50px;width:80px;height:40px;transform:translateX(30px)';
+        \\  document.body.appendChild(el);
+        \\  if (!close(el.getBoundingClientRect().x, 100)) {
+        \\    return 'BAD_SELF_NONE:' + el.getBoundingClientRect().x;
+        \\  }
+        \\
+        \\  el.className = 'override-initial';
+        \\  if (!close(el.getBoundingClientRect().x, 100)) {
+        \\    return 'BAD_SELF_INITIAL:' + el.getBoundingClientRect().x;
+        \\  }
+        \\
+        \\  const parent = document.createElement('div');
+        \\  parent.className = 'override-none';
+        \\  parent.style.cssText = 'position:absolute;left:100px;top:50px;width:200px;height:100px;transform:translateX(30px)';
+        \\  const child = document.createElement('div');
+        \\  child.style.cssText = 'position:absolute;left:10px;top:15px;width:80px;height:40px';
+        \\  const flowChild = document.createElement('div');
+        \\  flowChild.style.cssText = 'width:80px;height:40px';
+        \\  parent.appendChild(flowChild);
+        \\  parent.appendChild(child);
+        \\  document.body.appendChild(parent);
+        \\
+        \\  if (!close(parent.getBoundingClientRect().x, 100)) {
+        \\    return 'BAD_PARENT_NONE:' + parent.getBoundingClientRect().x;
+        \\  }
+        \\  if (!close(flowChild.getBoundingClientRect().x, 100)) {
+        \\    return 'BAD_FLOW_CHILD:' + flowChild.getBoundingClientRect().x;
+        \\  }
+        \\  if (!close(child.getBoundingClientRect().x, 110)) {
+        \\    return 'BAD_ABS_CHILD:' + child.getBoundingClientRect().x;
+        \\  }
+        \\
+        \\  child.style.transform = 'translateX(20px)';
+        \\  if (!close(child.getBoundingClientRect().x, 130)) {
+        \\    return 'BAD_CHILD_TX:' + child.getBoundingClientRect().x;
+        \\  }
+        \\
         \\  return 'OK';
         \\})()
     );
