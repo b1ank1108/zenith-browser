@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="zenith-browser vs Headless Chrome 158 Benchmark">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="zenithBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="badgeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0e7490"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, "SFMono-Regular", "Noto Sans Mono CJK SC", Menlo, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="398" rx="16" fill="url(#bg)" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="36" y="46" class="sans" font-size="20" font-weight="700" fill="#f8fafc">zenith-browser vs Headless Chrome 158</text>
+  <text x="36" y="70" class="mono" font-size="12" fill="#94a3b8">Measured via browserbench -smoke · Linux x86_64 · ReleaseSmall (70 MiB) · Same crawl / CSP / DOM XSS corpus</text>
+
+  <!-- Legend -->
+  <rect x="650" y="28" width="12" height="12" rx="3" fill="url(#zenithBar)"/>
+  <text x="668" y="39" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">zenith-browser</text>
+  <rect x="782" y="28" width="12" height="12" rx="3" fill="#475569"/>
+  <text x="800" y="39" class="sans" font-size="12.5" font-weight="500" fill="#94a3b8">Headless Chrome 158</text>
+
+  <line x1="36" y1="88" x2="924" y2="88" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- Row 1: Peak Memory (RSS) -->
+  <text x="36" y="124" class="sans" font-size="14" font-weight="600" fill="#f1f5f9">Peak Memory (RSS)</text>
+  <rect x="800" y="106" width="124" height="24" rx="12" fill="url(#badgeGrad)"/>
+  <text x="862" y="122" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#ecfdf5">32.4x less RAM</text>
+
+  <rect x="230" y="108" width="540" height="14" rx="7" fill="#1e293b"/>
+  <rect x="230" y="108" width="18" height="14" rx="7" fill="url(#zenithBar)"/>
+  <text x="256" y="119" class="mono" font-size="12" font-weight="700" fill="#34d399">60.8 MiB</text>
+
+  <rect x="230" y="128" width="540" height="14" rx="7" fill="#475569"/>
+  <text x="762" y="139" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#f8fafc">1,969.4 MiB</text>
+
+  <!-- Row 2: Total CPU Time -->
+  <text x="36" y="190" class="sans" font-size="14" font-weight="600" fill="#f1f5f9">Total CPU Time</text>
+  <rect x="800" y="172" width="124" height="24" rx="12" fill="url(#badgeGrad)"/>
+  <text x="862" y="188" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#ecfdf5">22.2x less CPU</text>
+
+  <rect x="230" y="174" width="540" height="14" rx="7" fill="#1e293b"/>
+  <rect x="230" y="174" width="25" height="14" rx="7" fill="url(#zenithBar)"/>
+  <text x="263" y="185" class="mono" font-size="12" font-weight="700" fill="#34d399">0.68 s</text>
+
+  <rect x="230" y="194" width="540" height="14" rx="7" fill="#475569"/>
+  <text x="762" y="205" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#f8fafc">15.10 s</text>
+
+  <!-- Row 3: Median Latency (p50) -->
+  <text x="36" y="256" class="sans" font-size="14" font-weight="600" fill="#f1f5f9">Median Latency (p50)</text>
+  <rect x="800" y="238" width="124" height="24" rx="12" fill="url(#badgeGrad)"/>
+  <text x="862" y="254" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#ecfdf5">11.1x faster</text>
+
+  <rect x="230" y="240" width="540" height="14" rx="7" fill="#1e293b"/>
+  <rect x="230" y="240" width="49" height="14" rx="7" fill="url(#zenithBar)"/>
+  <text x="287" y="251" class="mono" font-size="12" font-weight="700" fill="#34d399">204.0 ms</text>
+
+  <rect x="230" y="260" width="540" height="14" rx="7" fill="#475569"/>
+  <text x="762" y="271" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#f8fafc">2,263.0 ms</text>
+
+  <!-- Footer KPI Tiles -->
+  <line x1="36" y1="296" x2="924" y2="296" stroke="#1e293b" stroke-width="1"/>
+
+  <rect x="36" y="314" width="206" height="62" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="52" y="338" class="sans" font-size="11.5" fill="#94a3b8">SPA Crawl &amp; CSP Parity</text>
+  <text x="52" y="362" class="mono" font-size="15" font-weight="700" fill="#38bdf8">4/4 Crawl · 20/20 CSP</text>
+
+  <rect x="258" y="314" width="206" height="62" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="274" y="338" class="sans" font-size="11.5" fill="#94a3b8">DOM XSS Verification</text>
+  <text x="274" y="362" class="mono" font-size="15" font-weight="700" fill="#34d399">10/10 TP · 0/4 FP</text>
+
+  <rect x="480" y="314" width="214" height="62" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="496" y="338" class="sans" font-size="11.5" fill="#94a3b8">Fault Recovery (Loop / OOM)</text>
+  <text x="496" y="362" class="mono" font-size="15" font-weight="700" fill="#a78bfa">29–32 ms · 0 Orphans</text>
+
+  <rect x="710" y="314" width="214" height="62" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="726" y="338" class="sans" font-size="11.5" fill="#94a3b8">Single Binary Runtime Deps</text>
+  <text x="726" y="362" class="mono" font-size="15" font-weight="700" fill="#fbbf24">70 MiB · libc + libm</text>
+</svg>
