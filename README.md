@@ -4,12 +4,12 @@
 
 **Lightweight, Anti-Detect Headless Browser Built for AI Agents & Security Automation**
 
-Single 70 MiB native binary · Zero Chromium · Zero JS injection · 32× less memory than Headless Chrome
+Single 71 MiB native binary · Zero Chromium · Zero JS injection · 32× less memory than Headless Chrome
 
 <p>
   <img src="https://img.shields.io/badge/Engine-Zig_0.17_%2B_V8_15.5_%2B_Rust-0f172a?style=flat-square" alt="Engine Zig 0.17 + V8 15.5 + Rust">
   <img src="https://img.shields.io/badge/Platform-Linux_x86__64_%7C_arm64-334155?style=flat-square" alt="Platform Linux x86_64 | arm64">
-  <img src="https://img.shields.io/badge/Binary-70_MiB_Single_Executable-0e7490?style=flat-square" alt="70 MiB Single Binary">
+  <img src="https://img.shields.io/badge/Binary-71_MiB_Single_Executable-0e7490?style=flat-square" alt="71 MiB Single Binary">
   <img src="https://img.shields.io/badge/BrowserScan-100%25_Authentic_%7C_No_Bot-047857?style=flat-square" alt="BrowserScan 100% Authentic">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-d97706?style=flat-square" alt="AGPL-3.0-only License"></a>
 </p>
@@ -45,8 +45,8 @@ All custom capabilities live under `src/zenith/`, delivering native Chrome-align
 
 | Capability | **zenith-browser (`AGPL-3.0`)** | Headless Chrome / Playwright | Chromium Anti-Detect Forks |
 | :--- | :--- | :--- | :--- |
-| **Runtime Footprint** | **70 MiB** single binary · **60.8 MiB** peak RSS (`libc` + `libm` only) | `400+ MiB` install · **1,969 MiB** peak RSS (`32.4×` heavier) | `400–600+ MiB` install · `1–2 GiB` peak RSS |
-| **Anti-Detect Implementation** | **100% engine-native** (BoringSSL TLS, Chrome H2, Rust Canvas 2D, WebGL ANGLE, ICU TZ) · **0 JS patches**, **0 `zig-pkg/` forks** | Stock fingerprint (`webdriver`, `Runtime.enable`, font/WebGL/headless leaks) | Heavy C++ Chromium patches; long multi-hour rebuilds |
+| **Runtime Footprint** | **71 MiB** single binary · **60.8 MiB** peak RSS (`libc` + `libm` only) | `400+ MiB` install · **1,969 MiB** peak RSS (`32.4×` heavier) | `400–600+ MiB` install · `1–2 GiB` peak RSS |
+| **Anti-Detect Implementation** | **100% engine-native** (BoringSSL TLS, Chrome H2, Rust Canvas 2D/Fonts, mDNS WebRTC, WebGL ANGLE, ICU TZ) · **0 JS patches**, **0 `zig-pkg/` forks** | Stock fingerprint (`webdriver`, `Runtime.enable`, font/WebGL/headless leaks) | Heavy C++ Chromium patches; long multi-hour rebuilds |
 | **AI Agent Ergonomics** | Built-in **23 persistent atomic CLI commands** (incremental `+`/`~`/`-` diff) + **55 `page.*` batch SDK** + **19-method Unix RPC** + **CDP** | External wrapper libraries; verbose full-DOM snapshots | Primarily desktop GUI / REST profile managers |
 | **Security & Isolation** | Per-context SSRF/metadata `IpFilter`, `scope_hosts`, `--read-only` (blocks mutating HTTP & `WebSocket.send()`), native W3C CSP L3 & 24 DOM Sinks | Requires external MITM proxy + fragile page-injected JS hooks | Focused on multi-account privacy, not security observability |
 | **Fault Containment** | 1 Context = 1 isolated OS thread/V8 Isolate; `29–32 ms` busy-loop/OOM recovery, `0` orphan processes | Shared renderer crashes or zombie Chrome trees | Heavy per-profile OS processes |
@@ -56,8 +56,8 @@ All custom capabilities live under `src/zenith/`, delivering native Chrome-align
 - **Engine-Native Anti-Detect Stack (`0` JS Injection, `0` `zig-pkg/` Patches)**
   - **BoringSSL Chrome TLS**: Extension permutation, Chrome TLS 1.2/1.3 cipher & sigalg ordering, GREASE, OCSP stapling, SCT, `h2` ALPS (`0x44cd`), and post-quantum `X25519MLKEM768` (`0x11ec`).
   - **Chrome HTTP/2 & Ordered Headers**: Compile-time `nghttp2_*` redirection in `build.zig` emitting Chrome `SETTINGS` (`1/2/4/6`), stream-0 `WINDOW_UPDATE=15663105`, and `m,a,s,p` pseudo-header ordering; `Sec-Ch-Ua*` strictly gated to trustworthy HTTPS/loopback and stripped on plaintext `ws://` and HTTPS→HTTP downgrades.
-  - **Rust Software RGBA Canvas 2D & Shared Font Metrics**: Real 2D rasterization (`tiny-skia` + `png`) with dirty-rect tracking, integer-pixel `TextMetrics` bounds, per-canvas (`4096` / `2048×2048`) and per-`PageGroup` (`64 MiB`) memory guards, and shared `fontique`/`parley`/`skrifa` glyph metrics across Canvas, `Range.getClientRects`, and SVG text.
-  - **Deterministic WebGL 1/2, WebAudio & WebAPI Surface**: OS-matched ANGLE GPU parameter/extension tables, dynamic `COMPRESSED_TEXTURE_FORMATS`, 4× MSAA software triangle rasterization, W3C `AnalyserNode` + `BiquadFilterNode` + seeded `OfflineAudioContext` (`audio_seed`), desktop screen/window geometry, non-incognito `StorageManager.estimate()`, MQ4/MQ5 `MediaQuery`, 60 Hz `requestAnimationFrame`, and deterministic `--fingerprint-seed <UINT64>`.
+  - **Rust Software RGBA Canvas 2D, Real Desktop Fonts & CSS Transform Geometry**: Real 2D rasterization (`tiny-skia` + `png`) with dirty-rect tracking, integer-pixel `TextMetrics` bounds, per-canvas (`4096` / `2048×2048`) and per-`PageGroup` (`64 MiB`) memory guards; bundles open-source DejaVu + Liberation Sans/Serif/Mono Regular TTFs alongside live `/usr/share/fonts` discovery and resolves CSS system font keywords (`caption`/`menu`/`message-box`/`status-bar`) to real loaded OS sans-serif fonts; W3C CSS Transforms Level 1/2 2D/3D quad projection in `getBoundingClientRect()` / `getClientRects()` / `Range` and standard `16×16` connected broken-`<img>` placeholder boxes.
+  - **Zero-Leak mDNS WebRTC, WebGL 1/2, WebAudio & WebAPI Surface**: Native W3C WebRTC 1.0 (`RTCPeerConnection`, `webkitRTCPeerConnection`, `RTCDataChannel`, `RTCSessionDescription`, `RTCIceCandidate`, `RTCPeerConnectionIceEvent`) implementing RFC 8829 SDP capabilities and RFC 6762 `<uuid>.local` mDNS host candidates with structurally zero UDP/STUN sockets and zero IP leakage; OS-matched ANGLE GPU parameter/extension tables, dynamic `COMPRESSED_TEXTURE_FORMATS`, 4× MSAA software triangle rasterization, W3C `AnalyserNode` + `BiquadFilterNode` + seeded `OfflineAudioContext` (`audio_seed`), desktop screen/window geometry, non-incognito `StorageManager.estimate()`, MQ4/MQ5 `MediaQuery`, 60 Hz `requestAnimationFrame`, and deterministic `--fingerprint-seed <UINT64>`.
 - **Process-Level Native ICU Timezone Isolation (`--timezone <IANA>`)**: Binds native ICU timezone across Window and `DedicatedWorker` with zero JS prototype hooks; rejects conflicting timezone requests in the same process so multi-timezone concurrency stays strictly isolated by process/session.
 - **Tiered Humanized Input (`--input-mode auto|fast|human`)**: Populates realistic `screenX/Y`, `movementX/Y`, and `pressure=0.5` everywhere. Default `auto` stays `fast` on localhost/private targets and `crawl`/`verify` modes, while applying per-tab cursor memory, minimum-jerk Bézier trajectories, target micro-jitter, and natural keystroke timing on public interactive pages or explicit `human`.
 - **Stealth CDP `serve` & Optional Guardrails**: Defaults to aligned Chrome identity across `/json/version`, `Browser.getVersion`, and `Emulation.setUserAgentOverride`; blocks `Runtime.enable` `err.stack` / `Error.prepareStackTrace` side channels via lazy V8 Inspector own-property inspection while preserving real `objectId`; supports optional `--block-private-ip`, `--scope-host`, and `--read-only`.
@@ -67,22 +67,23 @@ All custom capabilities live under `src/zenith/`, delivering native Chrome-align
 
 ## Live Anti-Detect Verification
 
-Measured on unmodified public detectors (`Linux x86_64`, `ReleaseSmall` binary `1.1.0-dev.1779+10f716d6`, single datacenter dual-stack IP). `zenith-browser` aligns standard browser protocols and WebAPIs and **never implements CAPTCHA or Cloudflare Turnstile bypasses**.
+Measured on unmodified public detectors (`Linux x86_64`, `ReleaseSmall` binary `1.1.0-dev.10+5986f4c`, single datacenter dual-stack IP). `zenith-browser` aligns standard browser protocols and WebAPIs and **never implements CAPTCHA or Cloudflare Turnstile bypasses**.
 
 | Detector | Observed Result | Notes & Scope |
 | :--- | :--- | :--- |
-| **BrowserScan** (`browserscan.net`, 3/3 POST APIs `200`) | **Aligned `Chrome/137` UA + matching exit TZ**: **`100%` Authenticity · `Bot Detection: NoDetection` · `Incognito: No`** (`0` deductions)<br>**Default `Chrome/159` UA**: **`95%` · `NoDetection`** | Only deduction on default `Chrome/159` is `-5% Different browser version` (BrowserScan infers Chrome 137–140 from engine surface). `WebGL` (`6DC58B26`), `WebGL Report` (`86078BD3`), `Audio` (`30BA105B`), and `Client Rects` (`44A5278D`) all pass. |
-| **CreepJS** (`abrahamjuliot.github.io/creepjs`) | **`0 / 187` API prototype lies (`0 corrupted`) · `0% headless` · `0% stealth` · `0` console errors · `23/23` modules passed** | `canvasLied=false`, `navLied=false`, `workerLied=0`, `audioSum=124.043479`, `914` computed CSS keys. Residual `3` internal semantic/table diffs: CSS `rotate` `getClientRects` (on [Roadmap](#roadmap)) and CreepJS's frozen 2023 CSS/Window/WebGL version tables vs `Chrome/159`. |
-| **BrowserLeaks WebRTC** (`browserleaks.com/webrtc`) | **`No Leak`** · `Media Devices: True` (3 devices, `n/a` labels) | `RTCPeerConnection: False`, `RTCDataChannel: False`, Window/Worker ICU timezone aligned. |
+| **BrowserScan** (`browserscan.net`, 3/3 POST APIs `200`) | **Aligned `Chrome/137` UA + matching exit TZ**: **`100%` Authenticity · `Bot Detection: NoDetection` · `Incognito: No`** (`0` deductions)<br>**Default `Chrome/159` UA**: **`95%` · `NoDetection`** | Only deduction on default `Chrome/159` is `-5% Different browser version` (BrowserScan infers Chrome 137–140 from engine surface). `WebGL`, `WebGL Report`, `Audio`, and `Client Rects` all pass. |
+| **CreepJS** (`abrahamjuliot.github.io/creepjs`) | **`0 / 187` API prototype lies · `0` behavior lies (`domRectLied=false`, `canvasLied=false`, `navLied=false`, `workerLied=0`) · `0% headless` · `0% stealth` · `0` console errors** | Real loaded system UI font (`platform hints: "DejaVu Sans"`), `Fonts` (`DejaVu Sans`, `Liberation Mono`, `Noto Color Emoji`, `Ubuntu`), and mDNS `.local` WebRTC host candidate. Only 2 remaining version-table diffs come from CreepJS's frozen 2023 CSS/Window tables vs `Chrome/159`. |
+| **BrowserLeaks WebRTC** (`browserleaks.com/webrtc`) | **`RTCPeerConnection: True` · `RTCDataChannel: True` · `No Leak`** · `Media Devices: True` (3 devices, `n/a` labels) | RFC 6762 mDNS-only privacy mode with zero UDP/STUN egress; `Local IP Address: -`, `Public IP Address: -`, Window/Worker ICU timezone aligned. |
+| **Sannysoft** (`bot.sannysoft.com`) | **`0` failed checks (`57` rows · `31` passed · `Broken Image Dimensions: 16×16 passed`)** | All bot/headless/WebDriver/Chrome/broken-image checks pass with zero warnings or failures. |
 | **Cloudflare HTTPS 443 Samples (4 targets)** | **`4/4` passed Cloudflare edge to origin** (`200` / `200` / `200` / `402` origin responses) | Non-standard port probes (`:8080`, `:8443`) returned `403 Access denied`; no challenge bypass attempted. |
 
 <details>
 <summary><strong>Transparent Native Renderer Sample (<code>zenith-browser</code>'s own <code>page.screenshot()</code> on CreepJS)</strong></summary>
 
-`zenith-browser` is a lightweight non-Chromium headless engine. Its built-in `page.screenshot()` currently performs minimalist text-and-box layout (full CSS Transforms, backgrounds, and bundled Noto Sans CJK fonts are tracked in the [Roadmap](#roadmap)). Below is an unmodified native capture from `./bin/zenith-browser`:
+`zenith-browser` is a lightweight non-Chromium headless engine. Its built-in `page.screenshot()` currently performs minimalist text-and-box layout (full CSS backgrounds/cards and bundled Noto Sans CJK fonts are tracked in the [Roadmap](#roadmap)). Below is an unmodified native capture from `./bin/zenith-browser` showing the live mDNS `.local` WebRTC candidate and aligned ICU timezone:
 
 <p align="center">
-  <img src="docs/assets/creepjs-native-shot.png" width="85%" alt="Unmodified zenith-browser native layout screenshot on CreepJS showing 0% headless and 0% stealth">
+  <img src="docs/assets/creepjs-native-shot.png" width="85%" alt="Unmodified zenith-browser native layout screenshot on CreepJS showing live mDNS .local WebRTC candidate and America/New_York timezone">
 </p>
 
 </details>
@@ -91,7 +92,7 @@ Measured on unmodified public detectors (`Linux x86_64`, `ReleaseSmall` binary `
 
 ## Performance Benchmarks
 
-Measured via `browserbench -smoke` on Linux `x86_64` (`load1=1.86`, `4,921.8 MiB` available RAM) against **Headless Chrome 158** over the same SPA crawl, W3C CSP, DOM XSS, and fault-recovery suite:
+Measured via `browserbench -smoke` on Linux `x86_64` (`load1=1.86`, `4,921.8 MiB` available RAM) against **Headless Chrome 158** over the same SPA crawl, W3C CSP, and fault-recovery suite:
 
 <p align="center">
   <img src="docs/assets/benchmark-vs-chrome.svg" width="100%" alt="zenith-browser vs Headless Chrome 158 benchmark comparison">
@@ -103,7 +104,7 @@ Measured via `browserbench -smoke` on Linux `x86_64` (`load1=1.86`, `4,921.8 MiB
 | **Peak Memory (`RSS`)** | `60.84 MiB` | `1,969.37 MiB` | **`32.4×` less RAM** |
 | **Total CPU Time** | `0.680 s` | `15.100 s` | **`22.2×` less CPU** |
 | **Fault Recovery (`busy_loop` / `heap_bomb`)** | `29 ms` / `32 ms` (`0` orphans) | `1,096 ms` / `1,050 ms` | Per-Context self-healing |
-| **Functional Parity** | `4/4` Crawl · `20/20` CSP · `10/10` DOM XSS (`0/4` FP) | `4/4` · `20/20` · `10/10` (`0/4` FP) | Exact parity |
+| **Functional Parity** | `4/4` SPA Crawl · `20/20` W3C CSP | `4/4` SPA Crawl · `20/20` W3C CSP | Exact parity |
 
 ---
 
@@ -113,6 +114,7 @@ Measured via `browserbench -smoke` on Linux `x86_64` (`load1=1.86`, `4,921.8 MiB
 
 - **OS**: Linux (`x86_64` or `aarch64`)
 - **Toolchain**: Zig `0.17.0`, Rust Cargo (`stable`), `clang`, `make`, `curl`, `python3`
+- **Optional Host Desktop Fonts**: The binary already embeds DejaVu + Liberation Sans/Serif/Mono Regular; installing standard Linux font packages (`fonts-liberation fonts-dejavu-core fonts-freefont-ttf fonts-crosextra-carlito fonts-crosextra-caladea`) enriches real `/usr/share/fonts` font discovery automatically.
 
 The build script automatically fetches prebuilt V8 (`v0.6.7` / `15.5.35.13`) into `.lp-cache/` via `make download-v8` — no V8 source compile required.
 
@@ -194,7 +196,7 @@ return { title: await page.title(), label, tz };
 EOF
 ```
 
-### 3. Unix Socket NDJSON RPC (`zenith-rpc` · 19 Methods)
+### 3. Unix Socket NDJSON RPC (`zenith-rpc`)
 
 Designed for backend pools and high-concurrency orchestrators. Listens on a `0600` Unix Domain Socket with 1 Context = 1 dedicated OS thread/V8 Isolate:
 
@@ -207,7 +209,7 @@ Designed for backend pools and high-concurrency orchestrators. Listens on a `060
   --timezone UTC
 ```
 
-Full JSON-RPC 2.0 contract (`health`, `createContext`, `disposeContext`, `navigate`, `eval`, `discoverEvents`, `dispatchAction`, `runDOMXSSProbe`, `snapshot`, `snapshotDiff`, `runScript`, `setReadOnly`, `saveState`, `loadState`, `newPage`, `pages`, `switchPage`, `closePage`, `consoleLogs`), stage timings, and error codes are documented in [src/zenith/PROTOCOL.md](src/zenith/PROTOCOL.md).
+Full JSON-RPC 2.0 contract (`health`, `createContext`, `disposeContext`, `navigate`, `eval`, `discoverEvents`, `dispatchAction`, `snapshot`, `snapshotDiff`, `runScript`, `setReadOnly`, `saveState`, `loadState`, `newPage`, `pages`, `switchPage`, `closePage`, `consoleLogs`, and more), stage timings, and error codes are documented in [src/zenith/PROTOCOL.md](src/zenith/PROTOCOL.md).
 
 ### 4. Standard CDP Server (`serve` · Playwright / Puppeteer)
 
@@ -236,9 +238,9 @@ Forked from Lightpanda `c0df2338` (`2026-12-20`) with machine-enforced separatio
 
 ```text
 zenith-browser/
-├── src/zenith/                 # 47 self-contained Zig modules + PROTOCOL.md (every file <= 1,500 lines)
-├── src/rust/render/            # Software RGBA Canvas 2D (tiny-skia/png) + shared font metrics (parley/fontique/skrifa)
-├── src/                        # Upstream Lightpanda core (93 files, 391 audited `// zenith-hook:` markers, 0 zig-pkg patches)
+├── src/zenith/                 # 49 self-contained Zig modules + PROTOCOL.md (every file <= 1,500 lines)
+├── src/rust/render/            # Software RGBA Canvas 2D (tiny-skia/png) + bundled DejaVu/Liberation & shared font metrics
+├── src/                        # Upstream Lightpanda core (97 files, 432 audited `// zenith-hook:` markers, 0 zig-pkg patches)
 ├── scripts/
 │   ├── build-browser.sh        # Portable release/dev build & filtered test runner
 │   ├── browser-hook-ledger.py  # Machine audit of every `// zenith-hook:` line against UPSTREAM.md
@@ -263,7 +265,7 @@ See [UPSTREAM.md](UPSTREAM.md) for the complete module inventory and hook ledger
 
 ## Roadmap
 
-- **Visual Screenshot & CSS Layout Polish**: Bundle full open-source Noto Sans CJK fonts for crisp multilingual PNG rendering, improve CSS background/card rasterization, and implement CSS Transforms (`translate` / `rotate`) bounding boxes in `Element.getClientRects()` / `getBoundingClientRect()`.
+- **Visual Screenshot & CSS Paint Polish**: Bundle open-source Noto Sans CJK fonts for crisp multilingual PNG rendering and expand CSS background/card visual rasterization in `page.screenshot()`.
 - **Prebuilt Release Artifacts**: Automated Linux `x86_64` / `arm64` static release binaries with SHA-256 checksums.
 
 ---
