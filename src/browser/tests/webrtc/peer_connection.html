@@ -348,7 +348,6 @@
   const stats = await pc1.getStats();
   const cert = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
 
-  // Legacy 2-arg callback API
   const legacyPc = new RTCPeerConnection();
   legacyPc.createDataChannel('legacy');
   const legacyOffer = await new Promise((resolve, reject) => {
@@ -359,7 +358,6 @@
   });
   const legacySig = legacyPc.signalingState;
 
-  // Implicit setLocalDescription() with no argument + iceRestart rotates ufrag
   const implicitPc = new RTCPeerConnection();
   implicitPc.createDataChannel('implicit');
   await implicitPc.setLocalDescription();
@@ -370,7 +368,6 @@
   const restartOffer = await implicitPc.createOffer({ iceRestart: true });
   const ufragAfter = /a=ice-ufrag:([^\r\n]+)/.exec(restartOffer.sdp)?.[1];
 
-  // negotiationneeded fires asynchronously when a data channel is added in stable state
   const negPc = new RTCPeerConnection();
   const negotiationFired = await new Promise((resolve) => {
     negPc.onnegotiationneeded = () => resolve(true);
@@ -378,7 +375,6 @@
   });
   negPc.close();
 
-  // Relay-only iceTransportPolicy emits no host candidates and still completes
   const relayPc = new RTCPeerConnection({ iceTransportPolicy: 'relay' });
   relayPc.createDataChannel('relay');
   const relayCands = [];
@@ -392,7 +388,6 @@
   await relayDone;
   const relayGathering = relayPc.iceGatheringState;
 
-  // Closed PC rejects signaling operations
   pc1.close();
   let closedOfferErr = null;
   try { await pc1.createOffer(); } catch (e) { closedOfferErr = e.name; }

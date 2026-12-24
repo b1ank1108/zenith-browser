@@ -807,7 +807,6 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    return [img.width, img.height, Math.round(r.width), Math.round(r.height), img.naturalWidth, img.naturalHeight, img.complete].join(',');
             \\  };
             \\  (async () => {
-            \\    // 1. Connected visible broken img (404) with pre-error cached rect
             \\    const broken = document.createElement('img');
             \\    document.body.appendChild(broken);
             \\    broken.getBoundingClientRect();
@@ -815,7 +814,6 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    if (e1 !== 'error') return (window.__imgDone = 'E1:' + e1);
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BROKEN:' + snap(broken));
             \\
-            \\    // 2. Empty alt="" still gets 16x16; non-empty alt drops placeholder; clearing alt restores 16x16
             \\    broken.alt = '';
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'EMPTY_ALT:' + snap(broken));
             \\    broken.alt = 'Missing';
@@ -823,13 +821,11 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    broken.removeAttribute('alt');
             \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'CLEARED_ALT:' + snap(broken));
             \\
-            \\    // 3. Reload to valid image -> 1000x750; fail again -> back to 16x16
             \\    const eOk = await waitSettle(broken, '/images/ok.png?p2');
             \\    if (eOk !== 'load' || broken.width !== 1000 || broken.naturalWidth !== 1000) return (window.__imgDone = 'RELOAD_OK:' + snap(broken));
             \\    const eFail = await waitSettle(broken, '/images/404.png?p3');
             \\    if (eFail !== 'error' || snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'RELOAD_FAIL:' + snap(broken));
             \\
-            \\    // 4. Removing src or detaching drops placeholder to 0x0
             \\    broken.removeAttribute('src');
             \\    if (broken.width !== 0 || broken.height !== 0) return (window.__imgDone = 'REMOVED_SRC:' + snap(broken));
             \\    await waitSettle(broken, '/images/404.png?p4');
@@ -837,7 +833,6 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    broken.remove();
             \\    if (broken.width !== 0 || broken.height !== 0 || broken.naturalWidth !== 0 || broken.getBoundingClientRect().width === 16) return (window.__imgDone = 'DETACHED_AFTER:' + snap(broken));
             \\
-            \\    // 5. Detached broken img and new Image() stay 0x0
             \\    const detached = document.createElement('img');
             \\    await waitSettle(detached, '/images/404.png?p5');
             \\    if (detached.width !== 0 || detached.height !== 0 || detached.naturalWidth !== 0 || detached.naturalHeight !== 0 || !detached.complete || detached.getBoundingClientRect().width === 16) {
@@ -846,14 +841,12 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    const fresh = new Image();
             \\    if (fresh.width !== 0 || fresh.height !== 0 || fresh.naturalWidth !== 0 || !fresh.complete) return (window.__imgDone = 'NEW_IMAGE');
             \\
-            \\    // 6. Hidden broken img (display:none) stays 0x0
             \\    const hidden = document.createElement('img');
             \\    hidden.style.display = 'none';
             \\    document.body.appendChild(hidden);
             \\    await waitSettle(hidden, '/images/404.png?p6');
             \\    if (snap(hidden) !== '0,0,0,0,0,0,true') return (window.__imgDone = 'HIDDEN:' + snap(hidden));
             \\
-            \\    // 7. Explicit HTML attributes (including 0x0) and CSS size suppress placeholder
             \\    const attrs = document.createElement('img');
             \\    attrs.width = 40; attrs.height = 30;
             \\    document.body.appendChild(attrs);
@@ -871,13 +864,11 @@ test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
             \\    const cr = cssSized.getBoundingClientRect();
             \\    if (Math.round(cr.width) !== 80 || Math.round(cr.height) !== 24 || cssSized.naturalWidth !== 0) return (window.__imgDone = 'CSS_SIZED:' + snap(cssSized));
             \\
-            \\    // 8. Unresolvable URL (http://) also renders 16x16 broken placeholder
             \\    const badUrl = document.createElement('img');
             \\    document.body.appendChild(badUrl);
             \\    await waitSettle(badUrl, 'http://');
             \\    if (snap(badUrl) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BAD_URL:' + snap(badUrl));
             \\
-            \\    // 9. Pre-existing non-empty alt suppresses placeholder even before src fails
             \\    const preAlt = document.createElement('img');
             \\    preAlt.setAttribute('alt', 'Logo');
             \\    document.body.appendChild(preAlt);
