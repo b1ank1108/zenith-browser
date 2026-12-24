@@ -152,11 +152,9 @@ pub const RTCSessionDescription = struct {
     pub fn acquireRef(self: *RTCSessionDescription) void {
         self._rc.acquire();
     }
-
     pub fn releaseRef(self: *RTCSessionDescription, group: *PageGroup) void {
         self._rc.release(self, group);
     }
-
     pub fn deinit(self: *RTCSessionDescription, _: *PageGroup) void {
         self._arena.release();
     }
@@ -167,8 +165,9 @@ pub const RTCSessionDescription = struct {
 
         var inserted = false;
         var in_first_m = false;
-        var it = std.mem.splitSequence(u8, self._sdp, "\r\n");
-        while (it.next()) |line| {
+        var it = std.mem.splitScalar(u8, self._sdp, '\n');
+        while (it.next()) |raw_line| {
+            const line = std.mem.trimEnd(u8, raw_line, "\r");
             if (line.len == 0) continue;
             if (std.mem.startsWith(u8, line, "m=")) {
                 if (in_first_m and !inserted) {
@@ -309,11 +308,9 @@ pub const RTCIceCandidate = struct {
     pub fn acquireRef(self: *RTCIceCandidate) void {
         self._rc.acquire();
     }
-
     pub fn releaseRef(self: *RTCIceCandidate, group: *PageGroup) void {
         self._rc.release(self, group);
     }
-
     pub fn deinit(self: *RTCIceCandidate, _: *PageGroup) void {
         self._arena.release();
     }
@@ -446,31 +443,24 @@ pub const RTCDataChannel = struct {
     pub fn asEventTarget(self: *RTCDataChannel) *EventTarget {
         return self._proto;
     }
-
     pub fn acquireRef(self: *RTCDataChannel) void {
         self._pc.acquireRef();
     }
-
     pub fn releaseRef(self: *RTCDataChannel, group: *PageGroup) void {
         self._pc.releaseRef(group);
     }
-
     fn getBufferedAmount(_: *const RTCDataChannel) u32 {
         return 0;
     }
-
     fn setBufferedAmountLowThreshold(self: *RTCDataChannel, value: u32) void {
         self._buffered_amount_low_threshold = value;
     }
-
     fn setBinaryType(self: *RTCDataChannel, value: []const u8) !void {
         self._binary_type = std.meta.stringToEnum(BinaryType, value) orelse return error.SyntaxError;
     }
-
     fn send(self: *RTCDataChannel, _: js.Value) !void {
         if (self._ready_state != .open) return error.InvalidStateError;
     }
-
     fn close(self: *RTCDataChannel) void {
         self._ready_state = .closed;
     }
@@ -968,7 +958,7 @@ pub const RTCPeerConnection = struct {
             self._can_trickle_ice_candidates = std.mem.find(u8, sdp, "a=ice-options:trickle") != null;
         }
         if (self._signaling_state != prev_sig) self.dispatchSimpleEvent(frame, "signalingstatechange");
-        if (is_local and sdp_type != .rollback and hasMediaSection(sdp)) try self.startIceGathering(frame, sdp);
+        if (self._signaling_state != .closed and is_local and sdp_type != .rollback and hasMediaSection(sdp)) try self.startIceGathering(frame, sdp);
         return frame.js.local.?.resolvePromise(js.Undefined{});
     }
 
@@ -1066,13 +1056,15 @@ pub const RTCPeerConnection = struct {
 
     fn startIceGathering(self: *RTCPeerConnection, frame: *Frame, sdp: []const u8) !void {
         self._gathering_token +%= 1;
+        const token = self._gathering_token;
         const prev_state = self._ice_gathering_state;
         self._ice_gathering_state = .gathering;
         if (prev_state != .gathering) self.dispatchSimpleEvent(frame, "icegatheringstatechange");
+        if (self._signaling_state == .closed or self._gathering_token != token) return;
 
         const alloc = self._arena.allocator();
         try self.scheduleTask(frame, .{ .ice_candidate = .{
-            .token = self._gathering_token,
+            .token = token,
             .mid = try alloc.dupe(u8, extractFirstSdpAttr(sdp, "a=mid:") orelse "0"),
             .ufrag = if (extractFirstSdpAttr(sdp, "a=ice-ufrag:")) |u| try alloc.dupe(u8, u) else null,
         } });
@@ -1145,6 +1137,7 @@ pub const RTCPeerConnection = struct {
                     if (self._gathering_token != token) return null;
                     self._ice_gathering_state = .complete;
                     self.dispatchSimpleEvent(frame, "icegatheringstatechange");
+                    if (self._signaling_state == .closed or self._gathering_token != token) return null;
                     self.dispatchIceEvent(frame, null);
                 },
             }
@@ -1207,7 +1200,7 @@ pub const RTCPeerConnection = struct {
         var cur_dir: Direction = .sendrecv;
         var idx: usize = 0;
 
-        var it = std.mem.splitSequence(u8, remote_sdp, "\r\n");
+        var it = std.mem.splitScalar(u8, remote_sdp, '\n');
         while (it.next()) |raw_line| {
             const line = std.mem.trimEnd(u8, raw_line, "\r");
             if (std.mem.startsWith(u8, line, "m=")) {

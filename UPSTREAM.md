@@ -65,7 +65,7 @@
   - 上游改动面统计：`python3 -I scripts/browser-upstream-surface.py`
   - 上游同步演练/合入：`scripts/browser-upstream-sync.sh --dry-run <upstream-ref>` / `scripts/browser-upstream-sync.sh --apply <upstream-ref>`
 
-## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位全量登记，共 97 个上游文件、432 处标注）
+## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位全量登记，共 97 个上游文件、431 处标注）
 
 | 文件 | 钩子模块 | 行号 | 说明 |
 | --- | --- | --- | --- |
@@ -101,7 +101,7 @@
 | `src/browser/webapi/Element.zig` | `fingerprint` | L1735, L1889 | `getElementAxis` 接入标准 16×16 破损 `<img>` 占位尺寸；`boundingClientRectValuesForVisible` 单行委托 `lp.zenith.transform_rect.boundingRect` |
 | `src/browser/webapi/Event.zig` | `fingerprint` | L122, L304 | 新增 `.rtc_peer_connection_ice_event` 事件变体以支持 `RTCPeerConnectionIceEvent` |
 | `src/browser/webapi/EventTarget.zig` | `fingerprint` | L97–L531 (24 处) | 新增 `.battery_manager`/`.media_devices`/`.network_information`/`.speech_synthesis`/`.rtc_data_channel`/`.rtc_peer_connection` 六个 `EventTarget` 子类分发项 |
-| `src/browser/webapi/element/html/Image.zig` | `fingerprint`, `synthetic_events` | L59–L784 (16 处) | `verify` 模式下 `<img>` 动态 `src` 赋值单行委托 `lp.zenith.frame_hooks.handleVerifyImage`；按 HTML/Blink 规范实现已连接可见破损 `<img>` 的 `16×16` 占位盒（保持 `naturalWidth=0`/`complete=true`）与布局失效同步及单测 |
+| `src/browser/webapi/element/html/Image.zig` | `fingerprint`, `synthetic_events` | L59–L777 (15 处) | `verify` 模式下 `<img>` 动态 `src` 赋值单行委托 `lp.zenith.frame_hooks.handleVerifyImage`；按 HTML/Blink 规范实现已连接可见破损 `<img>` 的 `16×16` 占位盒（保持 `naturalWidth=0`/`complete=true`）与布局失效同步及单测 |
 | `src/browser/webapi/element/html/Meta.zig` | `csp` | L41, L188, L196 | 保留 `_csp_applied` 标志并将 `<meta http-equiv="Content-Security-Policy">` 创建与属性变更单行委托至 `lp.zenith.csp_hooks.processMeta` / `onMetaAttributeChange` |
 | `src/browser/webapi/element/html/Base.zig` | `csp` | L93 | `updateBaseURL` 应用前单行委托 `lp.zenith.csp_hooks.blockBaseUri` |
 | `src/browser/webapi/Node.zig` | `script_children_changed` | L1679 | 在 `Node.setHTML` 按 WHATWG HTML §4.12.1.1 对已挂载未执行 `<script>` 触发准备执行 |

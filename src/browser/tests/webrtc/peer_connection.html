@@ -426,3 +426,84 @@
     testing.expectEqual('InvalidStateError', closedOfferErr);
   });
 </script>
+
+<script id=close_during_ice_gathering_complete type=module>
+  const state = await testing.async();
+
+  const pc = new RTCPeerConnection();
+  pc.createDataChannel('close-race');
+
+  let hostCandidates = 0;
+  let nullCandidatesAfterClose = 0;
+  let closedInHandler = false;
+
+  pc.onicecandidate = (e) => {
+    if (e.candidate) {
+      hostCandidates++;
+    } else if (closedInHandler) {
+      nullCandidatesAfterClose++;
+    }
+  };
+
+  const done = new Promise((resolve) => {
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === 'complete') {
+        closedInHandler = true;
+        pc.close();
+        setTimeout(resolve, 0);
+      }
+    };
+  });
+
+  await pc.setLocalDescription(await pc.createOffer());
+  await done;
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(1, hostCandidates);
+    testing.expectEqual(true, closedInHandler);
+    testing.expectEqual(0, nullCandidatesAfterClose);
+    testing.expectEqual('closed', pc.signalingState);
+  });
+</script>
+
+<script id=lf_only_remote_sdp_answer type=module>
+  const state = await testing.async();
+
+  const pc1 = new RTCPeerConnection();
+  pc1.addTransceiver('audio', { direction: 'recvonly' });
+  pc1.addTransceiver('video', { direction: 'sendrecv' });
+  pc1.createDataChannel('lf-dc');
+
+  const offer = await pc1.createOffer();
+  const lfSdp = offer.sdp.replace(/\r\n/g, '\n');
+
+  const pc2 = new RTCPeerConnection();
+  await pc2.setRemoteDescription({ type: 'offer', sdp: lfSdp });
+  const answer = await pc2.createAnswer();
+
+  const pc3 = new RTCPeerConnection();
+  const localGathered = new Promise((resolve) => {
+    pc3.onicecandidate = (e) => {
+      if (!e.candidate) resolve();
+    };
+  });
+  await pc3.setLocalDescription({ type: 'offer', sdp: lfSdp });
+  await localGathered;
+  const localHasCandidate = pc3.localDescription.sdp.includes('a=candidate:');
+
+  pc1.close();
+  pc2.close();
+  pc3.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(false, lfSdp.includes('\r\n'));
+    testing.expectEqual('answer', answer.type);
+    testing.expectEqual(true, answer.sdp.includes('m=audio '));
+    testing.expectEqual(true, answer.sdp.includes('m=video '));
+    testing.expectEqual(true, answer.sdp.includes('m=application '));
+    testing.expectEqual(true, answer.sdp.includes('a=group:BUNDLE 0 1 2\r\n'));
+    testing.expectEqual(true, localHasCandidate);
+  });
+</script>
