@@ -877,15 +877,20 @@ fn quadBounds(quad: [4]Vec4) DOMRect.Data {
         return .{};
     }
     return .{
-        .x = normalizeZero(min_x),
-        .y = normalizeZero(min_y),
-        .width = normalizeZero(max_x - min_x),
-        .height = normalizeZero(max_y - min_y),
+        .x = toBlinkFloat32(min_x),
+        .y = toBlinkFloat32(min_y),
+        .width = toBlinkFloat32(max_x - min_x),
+        .height = toBlinkFloat32(max_y - min_y),
     };
 }
 
-fn normalizeZero(v: f64) f64 {
-    return if (v == 0) 0 else v;
+// Match Blink's gfx::RectF single-precision DOMRect boundary so symmetric
+// rotations produce identical x/y and width/height while preserving exact
+// right - left === width in JS float64.
+fn toBlinkFloat32(v: f64) f64 {
+    const f: f32 = @floatCast(v);
+    if (!std.math.isFinite(f)) return if (v == 0) 0 else v;
+    return if (f == 0) 0 else @as(f64, f);
 }
 
 const testing = @import("../testing.zig");
@@ -1174,6 +1179,14 @@ test "zenith.transform_rect: stylesheet rules, ancestor cascading, Range text re
         \\    return 'INLINE_BLOCK_NOT_TRANSFORMED:' + inlineBlock.height + '!=' + beforeInline.width;
         \\  }
         \\
+        \\  // Symmetric 100x100 rotated 45deg uses single-precision RectF symmetry
+        \\  const sym = document.createElement('div');
+        \\  sym.style.cssText = 'position:absolute;left:0;top:0;width:100px;height:100px;transform:rotate(45deg)';
+        \\  document.body.appendChild(sym);
+        \\  const sr = sym.getClientRects()[0];
+        \\  if (sr.x !== sr.y || sr.width !== sr.height || sr.right - sr.left !== sr.width || sr.bottom - sr.top !== sr.height) {
+        \\    return 'BAD_SYM:' + [sr.x, sr.y, sr.width, sr.height].join(',');
+        \\  }
         \\  return 'OK';
         \\})()
     );
