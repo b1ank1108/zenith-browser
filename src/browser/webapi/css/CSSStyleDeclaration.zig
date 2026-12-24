@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const lp = @import("lightpanda"); // zenith-hook: fonts
 
 const js = @import("../../js/js.zig");
 const color = @import("../../color.zig");
@@ -126,6 +127,9 @@ pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const
 }
 
 pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Frame) []const u8 {
+    if (self._owner == .computed and id == .font) { // zenith-hook: fonts
+        return lp.zenith.canvas_ffi.computedFontShorthand(self, frame);
+    }
     const value = self.cascadedValue(id, frame);
 
     if (self._owner != .computed) {
@@ -1620,6 +1624,9 @@ fn isLengthProperty(id: properties.Id) bool {
 
 /// Computed value of `initial`, '' for a custom property
 fn initialValue(id: properties.Id) []const u8 {
+    if (id == .@"font-family") { // zenith-hook: fonts
+        return lp.zenith.canvas_ffi.systemUiFontFamily();
+    }
     if (properties.propertyOf(id)) |property| {
         if (property.initial) |value| {
             return value;
