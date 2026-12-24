@@ -1394,6 +1394,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/webaudio/DynamicsCompressorNode.zig"),
     @import("../webapi/webaudio/AnalyserNode.zig"), // zenith-hook: fingerprint
     @import("../webapi/webaudio/BiquadFilterNode.zig"), // zenith-hook: fingerprint
+    @import("../../zenith/webrtc.zig"), // zenith-hook: fingerprint
 });
 
 const webcodecs_apis = [_]type{

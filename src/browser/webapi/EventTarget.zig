@@ -119,6 +119,8 @@ pub const Type = enum(u8) {
     payment_response,
     performance,
     permission_status,
+    rtc_data_channel, // zenith-hook: fingerprint
+    rtc_peer_connection, // zenith-hook: fingerprint
     screen,
     screen_orientation,
     service_worker,
@@ -174,6 +176,8 @@ pub fn Subtype(comptime tag: Type) type {
         .payment_response => PaymentResponse,
         .performance => Performance,
         .permission_status => Permissions.PermissionStatus,
+        .rtc_data_channel => @import("../../zenith/webrtc.zig").RTCDataChannel, // zenith-hook: fingerprint
+        .rtc_peer_connection => @import("../../zenith/webrtc.zig").RTCPeerConnection, // zenith-hook: fingerprint
         .screen => Screen,
         .screen_orientation => Screen.Orientation,
         .service_worker => ServiceWorker,
@@ -478,6 +482,8 @@ pub fn format(self: *EventTarget, writer: *std.Io.Writer) !void {
         .battery_manager => writer.writeAll("<BatteryManager>"), // zenith-hook: fingerprint
         .media_devices => writer.writeAll("<MediaDevices>"), // zenith-hook: fingerprint
         .speech_synthesis => writer.writeAll("<SpeechSynthesis>"), // zenith-hook: fingerprint
+        .rtc_data_channel => writer.writeAll("<RTCDataChannel>"), // zenith-hook: fingerprint
+        .rtc_peer_connection => writer.writeAll("<RTCPeerConnection>"), // zenith-hook: fingerprint
     };
 }
 
@@ -514,6 +520,8 @@ pub fn toString(self: *EventTarget) []const u8 {
         .payment_response => return "[object PaymentResponse]",
         .performance => return "[object Performance]",
         .permission_status => return "[object PermissionStatus]",
+        .rtc_data_channel => return "[object RTCDataChannel]", // zenith-hook: fingerprint
+        .rtc_peer_connection => return "[object RTCPeerConnection]", // zenith-hook: fingerprint
         .screen => return "[object Screen]",
         .screen_orientation => return "[object ScreenOrientation]",
         .service_worker => return "[object ServiceWorker]",
