@@ -823,6 +823,13 @@ pub const RTCPeerConnection = struct {
         return .{ .local = local, .handle = handle };
     }
 
+    fn makeDescriptionInitJs(local: *const js.Local, sdp_type: SdpType, sdp: []const u8) !js.Object {
+        const obj = local.newObject();
+        _ = try obj.set("type", @tagName(sdp_type), .{});
+        _ = try obj.set("sdp", sdp, .{});
+        return obj;
+    }
+
     fn createOffer(self: *RTCPeerConnection, arg0: ?js.Value, arg1: ?js.Value, arg2: ?js.Value, frame: *Frame) !js.Promise {
         const local = frame.js.local.?;
         const is_legacy = if (arg0) |v| v.isFunction() else false;
@@ -840,7 +847,7 @@ pub const RTCPeerConnection = struct {
                 self._sdp_version +%= 1;
             }
             const sdp = try self.buildOfferSdp(frame.call_arena, frame.page.session, opts);
-            break :blk try local.resolvePromise(try RTCSessionDescription.create(frame.page, .offer, sdp));
+            break :blk try local.resolvePromise(try makeDescriptionInitJs(local, .offer, sdp));
         };
         return finishMaybeLegacy(local, promise, if (is_legacy) arg0 else null, arg1);
     }
@@ -857,7 +864,7 @@ pub const RTCPeerConnection = struct {
                 break :blk local.rejectPromise(.{ .dom_exception = .{ .err = error.InvalidStateError } });
             };
             const sdp = try self.buildAnswerSdp(frame.call_arena, frame.page.session, remote._sdp);
-            break :blk try local.resolvePromise(try RTCSessionDescription.create(frame.page, .answer, sdp));
+            break :blk try local.resolvePromise(try makeDescriptionInitJs(local, .answer, sdp));
         };
         return finishMaybeLegacy(local, promise, if (is_legacy) arg0 else null, arg1);
     }

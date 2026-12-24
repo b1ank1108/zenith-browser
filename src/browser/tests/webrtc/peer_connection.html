@@ -176,6 +176,11 @@
   });
   const dc = pc.createDataChannel('');
   const offer = await pc.createOffer();
+  const offerWritable = (() => {
+    const orig = offer.sdp;
+    offer.sdp = orig + '';
+    return offer.sdp === orig;
+  })();
 
   const candidates = [];
   const iceEvents = [];
@@ -211,7 +216,8 @@
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(true, offer instanceof RTCSessionDescription);
+    testing.expectEqual(false, offer instanceof RTCSessionDescription);
+    testing.expectEqual(true, offerWritable);
     testing.expectEqual('offer', offer.type);
     testing.expectEqual(true, offer.sdp.includes('v=0\r\n'));
     testing.expectEqual(true, offer.sdp.includes('o=- '));
