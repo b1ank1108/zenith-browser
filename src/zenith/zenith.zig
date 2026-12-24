@@ -5,6 +5,7 @@ pub const identity_hooks = @import("identity_hooks.zig");
 pub const fingerprint = @import("fingerprint.zig");
 pub const fingerprint_test = @import("fingerprint_test.zig");
 pub const transform_rect = @import("transform_rect.zig");
+pub const webrtc = @import("webrtc.zig");
 pub const human_input = @import("human_input.zig");
 pub const timezone = @import("timezone.zig");
 pub const timezone_test = @import("timezone_test.zig");
