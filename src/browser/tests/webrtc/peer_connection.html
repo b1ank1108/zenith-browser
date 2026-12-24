@@ -507,3 +507,120 @@
     testing.expectEqual(true, localHasCandidate);
   });
 </script>
+
+<script id=concurrent_peer_connections_and_ice_restart type=module>
+  const state = await testing.async();
+
+  const parseSdp = (sdp) => ({
+    sessionId: /^o=- (\d+) \d+ IN IP4 127\.0\.0\.1\r?$/m.exec(sdp)?.[1] ?? null,
+    fingerprint: /^a=fingerprint:sha-256 ([0-9A-F:]+)\r?$/m.exec(sdp)?.[1] ?? null,
+    ufrag: /^a=ice-ufrag:([^\r\n]+)\r?$/m.exec(sdp)?.[1] ?? null,
+    pwd: /^a=ice-pwd:([^\r\n]+)\r?$/m.exec(sdp)?.[1] ?? null,
+  });
+
+  const gatherOne = (pc, offer) => new Promise((resolve, reject) => {
+    let cand = null;
+    pc.onicecandidate = (e) => {
+      if (e.candidate) cand = e.candidate;
+      else resolve(cand);
+    };
+    pc.setLocalDescription(offer).catch(reject);
+  });
+
+  const pcA = new RTCPeerConnection();
+  const pcB = new RTCPeerConnection();
+  pcA.createDataChannel('a');
+  pcB.createDataChannel('b');
+
+  const offerA = await pcA.createOffer();
+  const offerB = await pcB.createOffer();
+  const [candA, candB] = await Promise.all([
+    gatherOne(pcA, offerA),
+    gatherOne(pcB, offerB),
+  ]);
+
+  const restartOfferA = await pcA.createOffer({ iceRestart: true });
+  const restartCandA = await gatherOne(pcA, restartOfferA);
+
+  const sdpA = parseSdp(offerA.sdp);
+  const sdpB = parseSdp(offerB.sdp);
+  const sdpRestart = parseSdp(restartOfferA.sdp);
+
+  pcA.close();
+  pcB.close();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(true, candA !== null && candB !== null && restartCandA !== null);
+    testing.expectEqual(true, candA.address.endsWith('.local'));
+    testing.expectEqual(candA.address, candB.address);
+    testing.expectEqual(candA.address, restartCandA.address);
+
+    testing.expectEqual(true, sdpA.sessionId !== null && sdpB.sessionId !== null && sdpA.sessionId !== sdpB.sessionId);
+    testing.expectEqual(true, sdpA.fingerprint !== null && sdpB.fingerprint !== null && sdpA.fingerprint !== sdpB.fingerprint);
+    testing.expectEqual(true, sdpA.ufrag !== null && sdpB.ufrag !== null && sdpA.ufrag !== sdpB.ufrag);
+    testing.expectEqual(true, sdpA.pwd !== null && sdpB.pwd !== null && sdpA.pwd !== sdpB.pwd);
+    testing.expectEqual(true, candA.port !== candB.port);
+    testing.expectEqual(sdpA.ufrag, candA.usernameFragment);
+    testing.expectEqual(sdpB.ufrag, candB.usernameFragment);
+
+    testing.expectEqual(sdpA.sessionId, sdpRestart.sessionId);
+    testing.expectEqual(sdpA.fingerprint, sdpRestart.fingerprint);
+    testing.expectEqual(true, sdpA.ufrag !== sdpRestart.ufrag);
+    testing.expectEqual(true, sdpA.pwd !== sdpRestart.pwd);
+    testing.expectEqual(true, candA.port !== restartCandA.port);
+    testing.expectEqual(sdpRestart.ufrag, restartCandA.usernameFragment);
+  });
+</script>
+
+<script id=long_external_ice_ufrag_gathering type=module>
+  const state = await testing.async();
+
+  const runCase = async (ufragLen) => {
+    const pc = new RTCPeerConnection();
+    pc.createDataChannel('long-ufrag');
+    const offer = await pc.createOffer();
+    const longUfrag = 'A'.repeat(ufragLen);
+    const customSdp = offer.sdp.replace(/a=ice-ufrag:[^\r\n]+/, 'a=ice-ufrag:' + longUfrag);
+
+    const events = [];
+    const states = [];
+    pc.onicegatheringstatechange = () => states.push(pc.iceGatheringState);
+    const done = new Promise((resolve) => {
+      pc.onicecandidate = (e) => {
+        events.push(e.candidate);
+        if (e.candidate === null) resolve();
+      };
+    });
+
+    await pc.setLocalDescription({ type: 'offer', sdp: customSdp });
+    await done;
+
+    const result = {
+      ufrag: longUfrag,
+      events,
+      states,
+      finalState: pc.iceGatheringState,
+      localSdp: pc.localDescription.sdp,
+    };
+    pc.close();
+    return result;
+  };
+
+  const res150 = await runCase(150);
+  const res256 = await runCase(256);
+
+  state.resolve();
+  await state.done(() => {
+    for (const r of [res150, res256]) {
+      testing.expectEqual(2, r.events.length);
+      testing.expectEqual(true, r.events[0] instanceof RTCIceCandidate);
+      testing.expectEqual(r.ufrag, r.events[0].usernameFragment);
+      testing.expectEqual(true, r.events[0].candidate.includes(' ufrag ' + r.ufrag + ' '));
+      testing.expectEqual(null, r.events[1]);
+      testing.expectEqual('complete', r.finalState);
+      testing.expectEqual(['gathering', 'complete'], r.states);
+      testing.expectEqual(true, r.localSdp.includes('a=' + r.events[0].candidate + '\r\n'));
+    }
+  });
+</script>

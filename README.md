@@ -240,7 +240,7 @@ Forked from Lightpanda `c0df2338` (`2026-12-20`) with machine-enforced separatio
 zenith-browser/
 ├── src/zenith/                 # 49 self-contained Zig modules + PROTOCOL.md (every file <= 1,500 lines)
 ├── src/rust/render/            # Software RGBA Canvas 2D (tiny-skia/png) + bundled DejaVu/Liberation & shared font metrics
-├── src/                        # Upstream Lightpanda core (97 files, 432 audited `// zenith-hook:` markers, 0 zig-pkg patches)
+├── src/                        # Upstream Lightpanda core (97 files, 431 audited `// zenith-hook:` markers, 0 zig-pkg patches)
 ├── scripts/
 │   ├── build-browser.sh        # Portable release/dev build & filtered test runner
 │   ├── browser-hook-ledger.py  # Machine audit of every `// zenith-hook:` line against UPSTREAM.md
