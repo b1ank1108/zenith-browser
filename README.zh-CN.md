@@ -240,7 +240,7 @@ await browser.close();
 zenith-browser/
 ├── src/zenith/                 # 49 个自研 Zig 模块 + PROTOCOL.md（单文件均 <= 1,500 行）
 ├── src/rust/render/            # 软件 RGBA Canvas 2D（tiny-skia/png）+ 内嵌 DejaVu/Liberation 与共享字形度量
-├── src/                        # 上游 Lightpanda 内核（97 文件、432 处审计标注 `// zenith-hook:`，0 zig-pkg 补丁）
+├── src/                        # 上游 Lightpanda 内核（97 文件、431 处审计标注 `// zenith-hook:`，0 zig-pkg 补丁）
 ├── scripts/
 │   ├── build-browser.sh        # 可移植发布/调试构建与过滤单测脚本
 │   ├── browser-hook-ledger.py  # 机器校验全仓 `// zenith-hook:` 与 UPSTREAM.md 台账一致

@@ -28,6 +28,7 @@ const domain_seed: u64 = 0x77656272_74635f31;
 const host_udp_priority: u32 = 2122260223;
 const default_cert_lifetime_ms: f64 = 30.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 const ice_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+var next_conn_id: std.atomic.Value(u64) = .init(1);
 
 fn fieldGetter(comptime T: type, comptime field: []const u8) fn (*const T) @FieldType(T, field) {
     return struct {
@@ -61,11 +62,11 @@ const SessionMaterial = struct {
     session_id: u64 = 0,
     port: u16 = 0,
 
-    fn derive(seed: u64, generation: u32) SessionMaterial {
+    fn derive(seed: u64, conn_id: u64, generation: u32) SessionMaterial {
         var m: SessionMaterial = .{};
         const base = splitmix64(seed ^ domain_seed);
-        const gen_mix = splitmix64(base ^ (@as(u64, generation) *% 0x9e3779b9_7f4a7c15));
-
+        const conn_mix = splitmix64(base ^ (conn_id *% 0xd6e8feb8_6659fd93));
+        const gen_mix = splitmix64(conn_mix ^ (@as(u64, generation) *% 0x9e3779b9_7f4a7c15));
         var uuid: [16]u8 = undefined;
         std.mem.writeInt(u64, uuid[0..8], splitmix64(base ^ 0x1111_2222_3333_4444), .big);
         std.mem.writeInt(u64, uuid[8..16], splitmix64(base ^ 0x5555_6666_7777_8888), .big);
@@ -75,26 +76,22 @@ const SessionMaterial = struct {
             uuid[0], uuid[1], uuid[2],  uuid[3],  uuid[4],  uuid[5],  uuid[6],  uuid[7],
             uuid[8], uuid[9], uuid[10], uuid[11], uuid[12], uuid[13], uuid[14], uuid[15],
         }) catch unreachable;
-
         const fnd = 1_000_000_000 + (splitmix64(base ^ 0x243f_6a88_85a3_08d3) % 3_294_967_295);
         _ = std.fmt.bufPrint(&m.foundation, "{d:0>10}", .{fnd}) catch unreachable;
-
         var h_ufrag = splitmix64(gen_mix ^ 0x1319_8a2e_0370_7344);
         for (&m.ufrag) |*c| {
             c.* = ice_chars[h_ufrag & 0x3f];
             h_ufrag >>= 6;
         }
-
         var state = gen_mix ^ 0xa409_3822_299f_31d0;
         for (&m.pwd, 0..) |*c, idx| {
             if (idx % 10 == 0) state = splitmix64(state);
             c.* = ice_chars[state & 0x3f];
             state >>= 6;
         }
-
         var fp_bytes: [32]u8 = undefined;
         for (0..4) |chunk| {
-            const w = splitmix64(base ^ (@as(u64, @intCast(chunk + 1)) *% 0x4528_21e6_38d0_1377));
+            const w = splitmix64(conn_mix ^ (@as(u64, @intCast(chunk + 1)) *% 0x4528_21e6_38d0_1377));
             std.mem.writeInt(u64, fp_bytes[chunk * 8 ..][0..8], w, .big);
         }
         const hex = "0123456789ABCDEF";
@@ -104,17 +101,16 @@ const SessionMaterial = struct {
             m.fingerprint[pos + 1] = hex[b & 0x0f];
             if (i + 1 < fp_bytes.len) m.fingerprint[pos + 2] = ':';
         }
-
-        const raw_sid = splitmix64(base ^ 0xbe54_66cf_34e9_0c6c) & 0x3fff_ffff_ffff_ffff;
+        const raw_sid = splitmix64(conn_mix ^ 0xbe54_66cf_34e9_0c6c) & 0x3fff_ffff_ffff_ffff;
         m.session_id = 1_000_000_000_000_000_000 + (raw_sid % 8_000_000_000_000_000_000);
         const port_off: u16 = @intCast(splitmix64(gen_mix ^ 0xc0ac_29b7_c97c_50dd) % (65535 - 49152 + 1));
         m.port = 49152 + port_off;
         return m;
     }
 
-    fn forSession(session: *const Session, generation: u32) SessionMaterial {
+    fn forSession(session: *const Session, conn_id: u64, generation: u32) SessionMaterial {
         const seed: u64 = if (fingerprint.active(session)) |fp| fp.seed else 0;
-        return derive(seed, generation);
+        return derive(seed, conn_id, generation);
     }
 };
 
@@ -502,27 +498,23 @@ pub const RTCPeerConnection = struct {
     _arena: *lp.Arena,
     _frame: js.FrameHandle,
     _page_group: *PageGroup,
-
     _signaling_state: SignalingState = .stable,
     _ice_gathering_state: IceGatheringState = .new,
     _ice_connection_state: IceConnectionState = .new,
     _connection_state: ConnectionState = .new,
     _can_trickle_ice_candidates: ?bool = null,
-
     _bundle_policy: BundlePolicy = .balanced,
     _ice_transport_policy: IceTransportPolicy = .all,
     _rtcp_mux_policy: RtcpMuxPolicy = .require,
     _ice_candidate_pool_size: u8 = 0,
     _ice_servers: std.ArrayList(StoredIceServer) = .empty,
-
     _current_local_description: ?*RTCSessionDescription = null,
     _pending_local_description: ?*RTCSessionDescription = null,
     _current_remote_description: ?*RTCSessionDescription = null,
     _pending_remote_description: ?*RTCSessionDescription = null,
-
     _data_channels: std.ArrayList(*RTCDataChannel) = .empty,
     _transceivers: std.ArrayList(Transceiver) = .empty,
-
+    _conn_id: u64,
     _ice_generation: u32 = 0,
     _sdp_version: u32 = 2,
     _gathering_token: u32 = 0,
@@ -598,6 +590,7 @@ pub const RTCPeerConnection = struct {
             ._ice_transport_policy = ice_transport_policy,
             ._rtcp_mux_policy = rtcp_mux_policy,
             ._ice_candidate_pool_size = cfg.iceCandidatePoolSize,
+            ._conn_id = next_conn_id.fetchAdd(1, .monotonic),
         });
 
         if (cfg.iceServers) |servers| {
@@ -622,11 +615,9 @@ pub const RTCPeerConnection = struct {
     pub fn asEventTarget(self: *RTCPeerConnection) *EventTarget {
         return self._proto;
     }
-
     pub fn acquireRef(self: *RTCPeerConnection) void {
         self._rc.acquire();
     }
-
     pub fn releaseRef(self: *RTCPeerConnection, group: *PageGroup) void {
         self._rc.release(self, group);
     }
@@ -1011,7 +1002,7 @@ pub const RTCPeerConnection = struct {
         defer caller.deinit();
 
         const local = &caller.local;
-        const mat = SessionMaterial.forSession(caller.local.ctx.execution.session, 0);
+        const mat = SessionMaterial.forSession(caller.local.ctx.execution.session, 0, 0);
         const arr = local.newArray(1);
         const entry = local.newObject();
         _ = entry.set("algorithm", "sha-256", .{}) catch return;
@@ -1081,6 +1072,30 @@ pub const RTCPeerConnection = struct {
         });
     }
 
+    fn emitHostCandidate(self: *RTCPeerConnection, frame: *Frame, group: *PageGroup, info: ScheduledTask.IceInfo) !void {
+        const mat = SessionMaterial.forSession(frame.page.session, self._conn_id, self._ice_generation);
+        const ufrag = info.ufrag orelse mat.ufrag[0..];
+        const alloc = group.session.browser.app.allocator;
+        const cand_line = try std.fmt.allocPrint(alloc, "candidate:{s} 1 udp {d} {s} {d} typ host generation 0 ufrag {s} network-cost 999", .{
+            mat.foundation[0..], host_udp_priority, mat.mdns_host[0..], mat.port, ufrag,
+        });
+        defer alloc.free(cand_line);
+        if (self.getLocalDescription()) |desc| {
+            desc.appendCandidateLine(cand_line) catch |err| log.debug(.js, "webrtc append candidate", .{ .err = err });
+        }
+        if (frame._event_manager.hasDirectListeners(self.asEventTarget(), "icecandidate")) {
+            const cand = try RTCIceCandidate.create(frame.page, .{
+                .candidate = cand_line,
+                .sdpMid = info.mid,
+                .sdpMLineIndex = 0,
+                .usernameFragment = ufrag,
+            });
+            cand.acquireRef();
+            defer cand.releaseRef(group);
+            self.dispatchIceEvent(frame, cand);
+        }
+    }
+
     const ScheduledTask = struct {
         pc: *RTCPeerConnection,
         kind: Kind,
@@ -1105,29 +1120,7 @@ pub const RTCPeerConnection = struct {
                 .ice_candidate => |info| {
                     if (self._gathering_token != info.token) return null;
                     if (self._ice_transport_policy == .all) {
-                        const mat = SessionMaterial.forSession(frame.page.session, self._ice_generation);
-                        const ufrag = info.ufrag orelse mat.ufrag[0..];
-                        var line_buf: [256]u8 = undefined;
-                        const cand_line = std.fmt.bufPrint(
-                            &line_buf,
-                            "candidate:{s} 1 udp {d} {s} {d} typ host generation 0 ufrag {s} network-cost 999",
-                            .{ mat.foundation[0..], host_udp_priority, mat.mdns_host[0..], mat.port, ufrag },
-                        ) catch return null;
-
-                        if (self.getLocalDescription()) |desc| {
-                            desc.appendCandidateLine(cand_line) catch |err| log.debug(.js, "webrtc append candidate", .{ .err = err });
-                        }
-                        if (frame._event_manager.hasDirectListeners(self.asEventTarget(), "icecandidate")) {
-                            const cand = try RTCIceCandidate.create(frame.page, .{
-                                .candidate = cand_line,
-                                .sdpMid = info.mid,
-                                .sdpMLineIndex = 0,
-                                .usernameFragment = ufrag,
-                            });
-                            cand.acquireRef();
-                            defer cand.releaseRef(group);
-                            self.dispatchIceEvent(frame, cand);
-                        }
+                        self.emitHostCandidate(frame, group, info) catch |err| log.debug(.js, "webrtc host candidate", .{ .err = err });
                     }
                     if (self._signaling_state != .closed and self._gathering_token == info.token) {
                         self.scheduleTask(frame, .{ .ice_complete = info.token }) catch |err| log.debug(.js, "webrtc schedule ice", .{ .err = err });
@@ -1190,7 +1183,7 @@ pub const RTCPeerConnection = struct {
             try sections.append(alloc, .{ .kind = .application, .mid = try std.fmt.allocPrint(alloc, "{d}", .{mid_num}), .direction = .sendrecv });
         }
 
-        return renderSdp(alloc, SessionMaterial.forSession(session, self._ice_generation), self._sdp_version, "actpass", sections.items);
+        return renderSdp(alloc, SessionMaterial.forSession(session, self._conn_id, self._ice_generation), self._sdp_version, "actpass", sections.items);
     }
 
     fn buildAnswerSdp(self: *RTCPeerConnection, alloc: Allocator, session: *const Session, remote_sdp: []const u8) ![]const u8 {
@@ -1228,7 +1221,7 @@ pub const RTCPeerConnection = struct {
             try sections.append(alloc, .{ .kind = k, .mid = cur_mid orelse try std.fmt.allocPrint(alloc, "{d}", .{idx}), .direction = answerDirection(cur_dir) });
         }
 
-        return renderSdp(alloc, SessionMaterial.forSession(session, self._ice_generation), self._sdp_version, "active", sections.items);
+        return renderSdp(alloc, SessionMaterial.forSession(session, self._conn_id, self._ice_generation), self._sdp_version, "active", sections.items);
     }
 
     fn answerDirection(offer_dir: Direction) Direction {
@@ -1403,26 +1396,33 @@ test "WebApi: webrtc" {
 }
 
 test "zenith.webrtc: deterministic per-seed mDNS material and zero IP leak" {
-    const m1a = SessionMaterial.derive(12345, 0);
-    const m1b = SessionMaterial.derive(12345, 0);
-    const m2 = SessionMaterial.derive(67890, 0);
-    const m1_restart = SessionMaterial.derive(12345, 1);
-
+    const m1a = SessionMaterial.derive(12345, 1, 0);
+    const m1b = SessionMaterial.derive(12345, 1, 0);
+    const m1_other = SessionMaterial.derive(12345, 2, 0);
+    const m2 = SessionMaterial.derive(67890, 1, 0);
+    const m1_restart = SessionMaterial.derive(12345, 1, 1);
     try testing.expectString(&m1a.mdns_host, &m1b.mdns_host);
     try testing.expectString(&m1a.ufrag, &m1b.ufrag);
     try testing.expectString(&m1a.pwd, &m1b.pwd);
     try testing.expectString(&m1a.fingerprint, &m1b.fingerprint);
+    try testing.expectEqual(m1a.session_id, m1b.session_id);
     try testing.expectEqual(m1a.port, m1b.port);
-
+    try testing.expectString(&m1a.mdns_host, &m1_other.mdns_host);
+    try testing.expect(m1a.session_id != m1_other.session_id);
+    try testing.expect(!std.mem.eql(u8, &m1a.fingerprint, &m1_other.fingerprint));
+    try testing.expect(!std.mem.eql(u8, &m1a.ufrag, &m1_other.ufrag));
+    try testing.expect(!std.mem.eql(u8, &m1a.pwd, &m1_other.pwd));
+    try testing.expect(m1a.port != m1_other.port);
     try testing.expect(!std.mem.eql(u8, &m1a.mdns_host, &m2.mdns_host));
     try testing.expect(!std.mem.eql(u8, &m1a.foundation, &m2.foundation));
     try testing.expect(!std.mem.eql(u8, &m1a.fingerprint, &m2.fingerprint));
     try testing.expect(m1a.session_id != m2.session_id);
-
     try testing.expectString(&m1a.mdns_host, &m1_restart.mdns_host);
+    try testing.expectEqual(m1a.session_id, m1_restart.session_id);
+    try testing.expectString(&m1a.fingerprint, &m1_restart.fingerprint);
     try testing.expect(!std.mem.eql(u8, &m1a.ufrag, &m1_restart.ufrag));
     try testing.expect(!std.mem.eql(u8, &m1a.pwd, &m1_restart.pwd));
-
+    try testing.expect(m1a.port != m1_restart.port);
     try testing.expect(std.mem.endsWith(u8, &m1a.mdns_host, ".local"));
     try testing.expectEqual(@as(u8, '4'), m1a.mdns_host[14]);
     try testing.expect(m1a.mdns_host[19] == '8' or m1a.mdns_host[19] == '9' or m1a.mdns_host[19] == 'a' or m1a.mdns_host[19] == 'b');
