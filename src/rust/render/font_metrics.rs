@@ -1,0 +1,1031 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use fontique::{Blob, Collection, CollectionOptions, FamilyId, GenericFamily, SourceCache};
+use parley::{
+    FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
+    LineHeight, PositionedLayoutItem, TextStyle, WhiteSpaceCollapse,
+};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{GlyphId, MetadataProvider};
+
+use crate::FONTS;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ZenithTextMetrics {
+    pub width: f64,
+    pub actual_bounding_box_left: f64,
+    pub actual_bounding_box_right: f64,
+    pub actual_bounding_box_ascent: f64,
+    pub actual_bounding_box_descent: f64,
+    pub font_bounding_box_ascent: f64,
+    pub font_bounding_box_descent: f64,
+    pub em_height_ascent: f64,
+    pub em_height_descent: f64,
+    pub hanging_baseline: f64,
+    pub alphabetic_baseline: f64,
+    pub ideographic_baseline: f64,
+    pub line_height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ZenithCharExtent {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub ascent: f64,
+    pub descent: f64,
+}
+
+pub const TEXT_ALIGN_START: u8 = 0;
+pub const TEXT_ALIGN_END: u8 = 1;
+pub const TEXT_ALIGN_LEFT: u8 = 2;
+pub const TEXT_ALIGN_RIGHT: u8 = 3;
+pub const TEXT_ALIGN_CENTER: u8 = 4;
+
+pub const TEXT_BASELINE_ALPHABETIC: u8 = 0;
+pub const TEXT_BASELINE_TOP: u8 = 1;
+pub const TEXT_BASELINE_HANGING: u8 = 2;
+pub const TEXT_BASELINE_MIDDLE: u8 = 3;
+pub const TEXT_BASELINE_IDEOGRAPHIC: u8 = 4;
+pub const TEXT_BASELINE_BOTTOM: u8 = 5;
+
+struct SharedFontBase {
+    collection: Collection,
+    source_cache: SourceCache,
+    known_families: HashSet<String>,
+}
+
+static SHARED_FONTS: OnceLock<SharedFontBase> = OnceLock::new();
+
+fn system_font_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        for p in ["/System/Library/Fonts", "/Library/Fonts"] {
+            let pb = PathBuf::from(p);
+            if pb.exists() {
+                dirs.push(pb);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let pb = Path::new(&home).join("Library/Fonts");
+            if pb.exists() {
+                dirs.push(pb);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let pb = PathBuf::from(r"C:\Windows\Fonts");
+        if pb.exists() {
+            dirs.push(pb);
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        for p in ["/usr/share/fonts", "/usr/local/share/fonts"] {
+            let pb = PathBuf::from(p);
+            if pb.exists() {
+                dirs.push(pb);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            for rel in [".local/share/fonts", ".fonts"] {
+                let pb = Path::new(&home).join(rel);
+                if pb.exists() {
+                    dirs.push(pb);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+fn find_families(collection: &mut Collection, names: &[&str]) -> Vec<FamilyId> {
+    let mut out = Vec::new();
+    for name in names {
+        if let Some(id) = collection.family_id(name) {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn register_bundled_baseline_fonts(collection: &mut Collection) -> (Option<fontique::FamilyId>, Option<fontique::FamilyId>) {
+    let mut sans_bundled = None;
+    let mut mono_bundled = None;
+    for (idx, (bytes, _, is_mono)) in FONTS.iter().enumerate() {
+        let registered = collection.register_fonts(Blob::new(Arc::new(*bytes)), None);
+        if let Some((fam_id, _)) = registered.first() {
+            if idx == 0 && !is_mono {
+                sans_bundled = Some(*fam_id);
+            } else if *is_mono && mono_bundled.is_none() {
+                mono_bundled = Some(*fam_id);
+            }
+        }
+    }
+    (sans_bundled, mono_bundled)
+}
+
+fn shared_fonts() -> &'static SharedFontBase {
+    SHARED_FONTS.get_or_init(|| {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: true,
+            system_fonts: false,
+        });
+
+        let (sans_bundled, mono_bundled) = register_bundled_baseline_fonts(&mut collection);
+
+        let dirs = system_font_dirs();
+        if !dirs.is_empty() {
+            collection.load_fonts_from_paths(&dirs);
+        }
+
+        let known_families: HashSet<String> = collection
+            .family_names()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .collect();
+
+        let emoji_ids = find_families(
+            &mut collection,
+            &[
+                "Noto Color Emoji",
+                "Apple Color Emoji",
+                "Segoe UI Emoji",
+                "Twemoji Mozilla",
+                "Symbola",
+            ],
+        );
+        let cjk_ids = find_families(
+            &mut collection,
+            &[
+                "Noto Sans CJK SC",
+                "Noto Sans CJK JP",
+                "Noto Serif CJK SC",
+                "Droid Sans Fallback",
+            ],
+        );
+
+        let mut sans_ids = find_families(
+            &mut collection,
+            &[
+                "DejaVu Sans",
+                "Liberation Sans",
+                "FreeSans",
+                "Noto Sans",
+                "Arial",
+                "Helvetica",
+            ],
+        );
+        if let Some(id) = sans_bundled {
+            if !sans_ids.contains(&id) {
+                sans_ids.insert(0, id);
+            }
+        }
+        for id in emoji_ids.iter().chain(cjk_ids.iter()) {
+            if !sans_ids.contains(id) {
+                sans_ids.push(*id);
+            }
+        }
+
+        let mut serif_ids = find_families(
+            &mut collection,
+            &[
+                "FreeSerif",
+                "DejaVu Serif",
+                "Liberation Serif",
+                "Noto Serif",
+                "Times New Roman",
+                "Georgia",
+            ],
+        );
+        for id in sans_ids.iter() {
+            if !serif_ids.contains(id) {
+                serif_ids.push(*id);
+            }
+        }
+
+        let mut mono_ids = find_families(
+            &mut collection,
+            &[
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+                "FreeMono",
+                "Noto Sans Mono",
+                "Courier New",
+            ],
+        );
+        if let Some(id) = mono_bundled {
+            if !mono_ids.contains(&id) {
+                mono_ids.insert(0, id);
+            }
+        }
+        for id in emoji_ids.iter().chain(cjk_ids.iter()) {
+            if !mono_ids.contains(id) {
+                mono_ids.push(*id);
+            }
+        }
+
+        collection.set_generic_families(GenericFamily::SansSerif, sans_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::SystemUi, sans_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::UiSansSerif, sans_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::UiRounded, sans_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::Serif, serif_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::UiSerif, serif_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::Cursive, serif_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::Fantasy, sans_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::Monospace, mono_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::UiMonospace, mono_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::Math, serif_ids.iter().copied());
+        collection.set_generic_families(GenericFamily::FangSong, serif_ids.iter().copied());
+        if !emoji_ids.is_empty() {
+            collection.set_generic_families(GenericFamily::Emoji, emoji_ids.iter().copied());
+        } else {
+            collection.set_generic_families(GenericFamily::Emoji, sans_ids.iter().copied());
+        }
+
+        SharedFontBase {
+            collection,
+            source_cache: SourceCache::new_shared(),
+            known_families,
+        }
+    })
+}
+
+pub(crate) fn new_font_context() -> FontContext {
+    let base = shared_fonts();
+    FontContext {
+        collection: base.collection.clone(),
+        source_cache: base.source_cache.clone(),
+    }
+}
+
+pub(crate) fn build_family_list(css_family_list: &str) -> Vec<FontFamilyName<'static>> {
+    let mut families: Vec<FontFamilyName<'static>> = Vec::new();
+    let trimmed = css_family_list.trim();
+    if !trimmed.is_empty() {
+        for item in FontFamilyName::parse_css_list(trimmed) {
+            if let Ok(entry) = item {
+                let owned = match entry {
+                    FontFamilyName::Named(name) => FontFamilyName::Named(Cow::Owned(name.into_owned())),
+                    FontFamilyName::Generic(g) => FontFamilyName::Generic(g),
+                };
+                families.push(owned);
+            }
+        }
+    }
+    if families.is_empty() {
+        families.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+    }
+    if !families
+        .iter()
+        .any(|f| matches!(f, FontFamilyName::Generic(GenericFamily::Emoji)))
+    {
+        families.push(FontFamilyName::Generic(GenericFamily::Emoji));
+    }
+    if !families
+        .iter()
+        .any(|f| matches!(f, FontFamilyName::Generic(GenericFamily::SansSerif)))
+    {
+        families.push(FontFamilyName::Generic(GenericFamily::SansSerif));
+    }
+    families
+}
+
+pub fn font_exists(raw_name: &str) -> bool {
+    let trimmed = raw_name.trim();
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    };
+    if unquoted.is_empty() {
+        return false;
+    }
+    let lower = unquoted.to_ascii_lowercase();
+    let known = &shared_fonts().known_families;
+    if known.contains(&lower) {
+        return true;
+    }
+
+    const STYLE_SUFFIXES: [&str; 12] = [
+        " bold italic",
+        " bold oblique",
+        " regular",
+        " bold",
+        " italic",
+        " oblique",
+        " medium",
+        " semibold",
+        " light",
+        " thin",
+        " black",
+        " normal",
+    ];
+    for suffix in STYLE_SUFFIXES {
+        if let Some(stem) = lower.strip_suffix(suffix) {
+            if known.contains(stem.trim()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct WidthCacheKey {
+    family: String,
+    weight_x10: u16,
+    italic: bool,
+    size_bits: u32,
+    text: String,
+}
+
+const WIDTH_CACHE_MAX: usize = 2048;
+
+struct MetricsEngine {
+    fcx: FontContext,
+    lcx: LayoutContext<[u8; 4]>,
+    width_cache: HashMap<WidthCacheKey, f64>,
+}
+
+impl MetricsEngine {
+    fn new() -> Self {
+        Self {
+            fcx: new_font_context(),
+            lcx: LayoutContext::new(),
+            width_cache: HashMap::new(),
+        }
+    }
+
+    fn shape_single_line(
+        &mut self,
+        text: &str,
+        family: &str,
+        font_size: f32,
+        weight: f32,
+        italic: bool,
+    ) -> Layout<[u8; 4]> {
+        let families = build_family_list(family);
+        let style = TextStyle {
+            font_family: FontFamily::List(Cow::Owned(families)),
+            font_size,
+            font_weight: FontWeight::new(weight),
+            font_style: if italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            line_height: LineHeight::MetricsRelative(1.0),
+            brush: [0, 0, 0, 255],
+            ..Default::default()
+        };
+        let mut builder = self.lcx.tree_builder(&mut self.fcx, 1.0, false, &style);
+        builder.set_white_space_mode(WhiteSpaceCollapse::Preserve);
+        builder.push_text(text);
+        let mut layout = builder.build().0;
+        layout.break_all_lines(None);
+        layout
+    }
+
+    fn font_box_metrics(&mut self, family: &str, font_size: f32, weight: f32, italic: bool) -> (f64, f64, f64) {
+        let layout = self.shape_single_line("M", family, font_size, weight, italic);
+        if let Some(line) = layout.lines().next() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(gr) = item {
+                    let m = gr.run().metrics();
+                    let ascent = (m.ascent as f64).abs();
+                    let descent = (m.descent as f64).abs();
+                    let leading = (m.leading as f64).max(0.0);
+                    let line_h = (ascent + descent + leading).max(font_size as f64 * 1.2);
+                    return (ascent, descent, line_h);
+                }
+            }
+        }
+        let fs = font_size as f64;
+        (fs * 0.8, fs * 0.2, fs * 1.2)
+    }
+
+    fn measure_text(
+        &mut self,
+        text: &str,
+        family: &str,
+        font_size: f64,
+        weight: f32,
+        italic: bool,
+        text_align: u8,
+        text_baseline: u8,
+    ) -> ZenithTextMetrics {
+        if !(font_size > 0.0) || !font_size.is_finite() {
+            return ZenithTextMetrics::default();
+        }
+        let fs = font_size as f32;
+        let (default_ascent, default_descent, default_lh) =
+            self.font_box_metrics(family, fs, weight, italic);
+
+        if text.is_empty() {
+            return apply_baseline_and_align(
+                ZenithTextMetrics {
+                    width: 0.0,
+                    actual_bounding_box_left: 0.0,
+                    actual_bounding_box_right: 0.0,
+                    actual_bounding_box_ascent: 0.0,
+                    actual_bounding_box_descent: 0.0,
+                    font_bounding_box_ascent: default_ascent,
+                    font_bounding_box_descent: default_descent,
+                    em_height_ascent: default_ascent,
+                    em_height_descent: default_descent,
+                    hanging_baseline: default_ascent * 0.8,
+                    alphabetic_baseline: 0.0,
+                    ideographic_baseline: -default_descent,
+                    line_height: default_lh,
+                },
+                text_align,
+                text_baseline,
+                false,
+            );
+        }
+
+        let layout = self.shape_single_line(text, family, fs, weight, italic);
+        let mut advance: f64 = 0.0;
+        let mut font_ascent: f64 = 0.0;
+        let mut font_descent: f64 = 0.0;
+        let mut line_h: f64 = default_lh;
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_ascent = f64::NEG_INFINITY;
+        let mut max_descent = f64::NEG_INFINITY;
+
+        if let Some(line) = layout.lines().next() {
+            advance = line.metrics().advance as f64;
+            let mut pen_x: f64 = 0.0;
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(gr) = item {
+                    let run = gr.run();
+                    let rm = run.metrics();
+                    font_ascent = font_ascent.max((rm.ascent as f64).abs());
+                    font_descent = font_descent.max((rm.descent as f64).abs());
+                    let leading = (rm.leading as f64).max(0.0);
+                    line_h = line_h.max(font_ascent + font_descent + leading);
+
+                    let font = run.font();
+                    let run_size = run.font_size();
+                    let font_ref =
+                        skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok();
+                    let glyph_metrics = font_ref
+                        .as_ref()
+                        .map(|f| f.glyph_metrics(Size::new(run_size), LocationRef::default()));
+                    let bitmap_strikes = font_ref
+                        .as_ref()
+                        .map(skrifa::bitmap::BitmapStrikes::new)
+                        .filter(|s| !s.is_empty());
+
+                    pen_x = gr.offset() as f64;
+                    for glyph in gr.glyphs() {
+                        let gx = pen_x + glyph.x as f64;
+                        let gy = glyph.y as f64;
+                        let gid = GlyphId::new(glyph.id);
+                        if let Some(bb) = glyph_metrics.as_ref().and_then(|gm| gm.bounds(gid)) {
+                            if bb.x_max > bb.x_min || bb.y_max > bb.y_min {
+                                min_x = min_x.min(gx + bb.x_min as f64);
+                                max_x = max_x.max(gx + bb.x_max as f64);
+                                max_ascent = max_ascent.max(gy + bb.y_max as f64);
+                                max_descent = max_descent.max(-(gy + bb.y_min as f64));
+                            }
+                        } else if let Some(bg) = bitmap_strikes
+                            .as_ref()
+                            .and_then(|s| s.glyph_for_size(Size::new(run_size), gid))
+                        {
+                            if bg.width > 0 && bg.height > 0 && bg.ppem_y > 0.0 {
+                                let scale = run_size as f64 / bg.ppem_y as f64;
+                                let bw = bg.width as f64 * scale;
+                                let bh = bg.height as f64 * scale;
+                                min_x = min_x.min(gx);
+                                max_x = max_x.max(gx + bw);
+                                max_ascent = max_ascent.max(bh * 0.85);
+                                max_descent = max_descent.max(bh * 0.15);
+                            }
+                        }
+                        pen_x += glyph.advance as f64;
+                    }
+                }
+            }
+            if advance == 0.0 && pen_x > 0.0 {
+                advance = pen_x;
+            }
+        }
+
+        if font_ascent == 0.0 {
+            font_ascent = default_ascent;
+            font_descent = default_descent;
+        }
+
+        let has_ink = min_x.is_finite() && max_x.is_finite();
+        let (bb_left, bb_right, bb_ascent, bb_descent) = if has_ink {
+            (-min_x, max_x, max_ascent.max(0.0), max_descent.max(0.0))
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+
+        apply_baseline_and_align(
+            ZenithTextMetrics {
+                width: advance,
+                actual_bounding_box_left: bb_left,
+                actual_bounding_box_right: bb_right,
+                actual_bounding_box_ascent: bb_ascent,
+                actual_bounding_box_descent: bb_descent,
+                font_bounding_box_ascent: font_ascent,
+                font_bounding_box_descent: font_descent,
+                em_height_ascent: font_ascent,
+                em_height_descent: font_descent,
+                hanging_baseline: font_ascent * 0.8,
+                alphabetic_baseline: 0.0,
+                ideographic_baseline: -font_descent,
+                line_height: line_h,
+            },
+            text_align,
+            text_baseline,
+            has_ink,
+        )
+    }
+
+    fn measure_width(
+        &mut self,
+        text: &str,
+        family: &str,
+        font_size: f64,
+        weight: f32,
+        italic: bool,
+    ) -> f64 {
+        if text.is_empty() || !(font_size > 0.0) || !font_size.is_finite() {
+            return 0.0;
+        }
+        let clean: Cow<'_, str> = if text.as_bytes().iter().any(|&b| b == b'\n' || b == b'\r') {
+            Cow::Owned(
+                text.chars()
+                    .filter(|&c| c != '\n' && c != '\r')
+                    .collect::<String>(),
+            )
+        } else {
+            Cow::Borrowed(text)
+        };
+        if clean.is_empty() {
+            return 0.0;
+        }
+
+        let cache_key = if clean.len() <= 128 && family.len() <= 128 {
+            let key = WidthCacheKey {
+                family: family.to_owned(),
+                weight_x10: (weight.clamp(1.0, 1000.0) * 10.0) as u16,
+                italic,
+                size_bits: (font_size as f32).to_bits(),
+                text: clean.as_ref().to_owned(),
+            };
+            if let Some(&cached) = self.width_cache.get(&key) {
+                return cached;
+            }
+            Some(key)
+        } else {
+            None
+        };
+
+        let layout = self.shape_single_line(clean.as_ref(), family, font_size as f32, weight, italic);
+        let w = layout
+            .lines()
+            .next()
+            .map_or(0.0, |l| l.metrics().advance as f64);
+        if let Some(key) = cache_key {
+            if self.width_cache.len() >= WIDTH_CACHE_MAX {
+                self.width_cache.clear();
+            }
+            self.width_cache.insert(key, w);
+        }
+        w
+    }
+
+    fn measure_char_extent(
+        &mut self,
+        text: &str,
+        charnum_utf16: u32,
+        family: &str,
+        font_size: f64,
+        weight: f32,
+        italic: bool,
+    ) -> Option<ZenithCharExtent> {
+        let (char_start, char_end) = utf16_char_byte_span(text, charnum_utf16)?;
+        if !(font_size > 0.0) || !font_size.is_finite() {
+            return Some(ZenithCharExtent::default());
+        }
+        let prefix = &text[..char_start];
+        let upto = &text[..char_end];
+        let x = self.measure_width(prefix, family, font_size, weight, italic);
+        let x_end = self.measure_width(upto, family, font_size, weight, italic);
+        let mut width = (x_end - x).max(0.0);
+        if width == 0.0 && char_end > char_start {
+            width = self.measure_width(&text[char_start..char_end], family, font_size, weight, italic);
+        }
+        let (ascent, descent, _) = self.font_box_metrics(family, font_size as f32, weight, italic);
+        Some(ZenithCharExtent {
+            x,
+            y: -ascent,
+            width,
+            height: ascent + descent,
+            ascent,
+            descent,
+        })
+    }
+}
+
+fn apply_baseline_and_align(
+    mut m: ZenithTextMetrics,
+    text_align: u8,
+    text_baseline: u8,
+    has_ink: bool,
+) -> ZenithTextMetrics {
+    if has_ink {
+        let align_shift = match text_align {
+            TEXT_ALIGN_RIGHT | TEXT_ALIGN_END => m.width,
+            TEXT_ALIGN_CENTER => m.width * 0.5,
+            _ => 0.0,
+        };
+        m.actual_bounding_box_left += align_shift;
+        m.actual_bounding_box_right -= align_shift;
+    }
+
+    let baseline_shift = baseline_offset_y(
+        text_baseline,
+        m.font_bounding_box_ascent,
+        m.font_bounding_box_descent,
+    );
+    if has_ink {
+        m.actual_bounding_box_ascent -= baseline_shift;
+        m.actual_bounding_box_descent += baseline_shift;
+    }
+    m.font_bounding_box_ascent -= baseline_shift;
+    m.font_bounding_box_descent += baseline_shift;
+    m.em_height_ascent -= baseline_shift;
+    m.em_height_descent += baseline_shift;
+    m.hanging_baseline -= baseline_shift;
+    m.alphabetic_baseline -= baseline_shift;
+    m.ideographic_baseline -= baseline_shift;
+    // Blink/Chromium rounds pixel bounding boxes in TextMetrics to integer CSS pixels.
+    m.actual_bounding_box_left = m.actual_bounding_box_left.round();
+    m.actual_bounding_box_right = m.actual_bounding_box_right.round();
+    m.actual_bounding_box_ascent = m.actual_bounding_box_ascent.round();
+    m.actual_bounding_box_descent = m.actual_bounding_box_descent.round();
+    m.font_bounding_box_ascent = m.font_bounding_box_ascent.round();
+    m.font_bounding_box_descent = m.font_bounding_box_descent.round();
+    m
+}
+
+pub(crate) fn baseline_offset_y(text_baseline: u8, ascent: f64, descent: f64) -> f64 {
+    match text_baseline {
+        TEXT_BASELINE_TOP => ascent,
+        TEXT_BASELINE_HANGING => ascent * 0.8,
+        TEXT_BASELINE_MIDDLE => (ascent - descent) * 0.5,
+        TEXT_BASELINE_IDEOGRAPHIC => -descent,
+        TEXT_BASELINE_BOTTOM => -descent,
+        _ => 0.0,
+    }
+}
+
+// Addressing either half of a surrogate pair returns the full scalar's byte range,
+// matching Chrome's SVGTextContentElement UTF-16 indexing behavior.
+fn utf16_char_byte_span(text: &str, target_unit: u32) -> Option<(usize, usize)> {
+    let mut unit: u32 = 0;
+    for (byte_idx, ch) in text.char_indices() {
+        let units = ch.len_utf16() as u32;
+        if target_unit < unit + units {
+            return Some((byte_idx, byte_idx + ch.len_utf8()));
+        }
+        unit += units;
+    }
+    None
+}
+
+fn utf16_substring_byte_span(text: &str, charnum: u32, nchars: u32) -> Option<(usize, usize)> {
+    let mut total_units: u32 = 0;
+    for ch in text.chars() {
+        total_units += ch.len_utf16() as u32;
+    }
+    if charnum >= total_units {
+        return None;
+    }
+    if nchars == 0 {
+        return Some((0, 0));
+    }
+    let end_unit = charnum.saturating_add(nchars);
+    let mut start_byte: Option<usize> = None;
+    let mut end_byte: usize = 0;
+    let mut unit: u32 = 0;
+    for (byte_idx, ch) in text.char_indices() {
+        let units = ch.len_utf16() as u32;
+        if unit >= end_unit {
+            break;
+        }
+        if unit + units > charnum {
+            if start_byte.is_none() {
+                start_byte = Some(byte_idx);
+            }
+            end_byte = byte_idx + ch.len_utf8();
+        }
+        unit += units;
+    }
+    Some((start_byte.unwrap_or(0), end_byte))
+}
+
+thread_local! {
+    static METRICS_ENGINE: RefCell<MetricsEngine> = RefCell::new(MetricsEngine::new());
+}
+
+unsafe fn slice_str<'a>(ptr: *const u8, len: usize) -> &'a str {
+    if ptr.is_null() || len == 0 {
+        return "";
+    }
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    std::str::from_utf8(bytes).unwrap_or("")
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_exists(name_ptr: *const u8, name_len: usize) -> bool {
+    let name = slice_str(name_ptr, name_len);
+    std::panic::catch_unwind(|| font_exists(name)).unwrap_or(false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_measure_text(
+    text_ptr: *const u8,
+    text_len: usize,
+    family_ptr: *const u8,
+    family_len: usize,
+    font_size: f64,
+    weight: f32,
+    italic: bool,
+    text_align: u8,
+    text_baseline: u8,
+    out: *mut ZenithTextMetrics,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let text = slice_str(text_ptr, text_len);
+    let family = slice_str(family_ptr, family_len);
+    let res = std::panic::catch_unwind(|| {
+        METRICS_ENGINE.with(|cell| {
+            cell.borrow_mut().measure_text(
+                text,
+                family,
+                font_size,
+                weight,
+                italic,
+                text_align,
+                text_baseline,
+            )
+        })
+    });
+    match res {
+        Ok(m) => {
+            *out = m;
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_measure_width(
+    text_ptr: *const u8,
+    text_len: usize,
+    family_ptr: *const u8,
+    family_len: usize,
+    font_size: f64,
+    weight: f32,
+    italic: bool,
+) -> f64 {
+    let text = slice_str(text_ptr, text_len);
+    let family = slice_str(family_ptr, family_len);
+    std::panic::catch_unwind(|| {
+        METRICS_ENGINE.with(|cell| {
+            cell.borrow_mut()
+                .measure_width(text, family, font_size, weight, italic)
+        })
+    })
+    .unwrap_or(0.0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_measure_substring(
+    text_ptr: *const u8,
+    text_len: usize,
+    charnum: u32,
+    nchars: u32,
+    family_ptr: *const u8,
+    family_len: usize,
+    font_size: f64,
+    weight: f32,
+    italic: bool,
+    out_width: *mut f64,
+) -> bool {
+    if out_width.is_null() {
+        return false;
+    }
+    let text = slice_str(text_ptr, text_len);
+    let family = slice_str(family_ptr, family_len);
+    let res = std::panic::catch_unwind(|| {
+        let Some((start, end)) = utf16_substring_byte_span(text, charnum, nchars) else {
+            return None;
+        };
+        if start == end {
+            return Some(0.0);
+        }
+        METRICS_ENGINE.with(|cell| {
+            let mut eng = cell.borrow_mut();
+            let before = eng.measure_width(&text[..start], family, font_size, weight, italic);
+            let upto = eng.measure_width(&text[..end], family, font_size, weight, italic);
+            let mut w = (upto - before).max(0.0);
+            if w == 0.0 {
+                w = eng.measure_width(&text[start..end], family, font_size, weight, italic);
+            }
+            Some(w)
+        })
+    });
+    match res {
+        Ok(Some(w)) => {
+            *out_width = w;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_char_extent(
+    text_ptr: *const u8,
+    text_len: usize,
+    charnum: u32,
+    family_ptr: *const u8,
+    family_len: usize,
+    font_size: f64,
+    weight: f32,
+    italic: bool,
+    out: *mut ZenithCharExtent,
+) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let text = slice_str(text_ptr, text_len);
+    let family = slice_str(family_ptr, family_len);
+    let res = std::panic::catch_unwind(|| {
+        METRICS_ENGINE.with(|cell| {
+            cell.borrow_mut()
+                .measure_char_extent(text, charnum, family, font_size, weight, italic)
+        })
+    });
+    match res {
+        Ok(Some(ext)) => {
+            *out = ext;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn zenith_font_box_metrics(
+    family_ptr: *const u8,
+    family_len: usize,
+    font_size: f64,
+    weight: f32,
+    italic: bool,
+    out_ascent: *mut f64,
+    out_descent: *mut f64,
+    out_line_height: *mut f64,
+) {
+    if !(font_size > 0.0) || !font_size.is_finite() {
+        if !out_ascent.is_null() {
+            *out_ascent = 0.0;
+        }
+        if !out_descent.is_null() {
+            *out_descent = 0.0;
+        }
+        if !out_line_height.is_null() {
+            *out_line_height = 0.0;
+        }
+        return;
+    }
+    let family = slice_str(family_ptr, family_len);
+    let (a, d, lh) = std::panic::catch_unwind(|| {
+        METRICS_ENGINE.with(|cell| {
+            cell.borrow_mut()
+                .font_box_metrics(family, font_size as f32, weight, italic)
+        })
+    })
+    .unwrap_or((font_size * 0.8, font_size * 0.2, font_size * 1.2));
+    if !out_ascent.is_null() {
+        *out_ascent = a;
+    }
+    if !out_descent.is_null() {
+        *out_descent = d;
+    }
+    if !out_line_height.is_null() {
+        *out_line_height = lh;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_fonts_exist_and_bogus_do_not() {
+        assert!(font_exists("DejaVu Sans"));
+        assert!(font_exists("dejavu sans"));
+        assert!(font_exists("'DejaVu Sans Mono'"));
+        assert!(font_exists("DejaVu Sans Bold"));
+        assert!(!font_exists("FakeFont12345"));
+        assert!(!font_exists("LightpandaMissingFont"));
+        assert!(!font_exists(""));
+    }
+
+    #[test]
+    fn proportional_vs_monospace_and_fallback_metrics() {
+        METRICS_ENGINE.with(|cell| {
+            let mut eng = cell.borrow_mut();
+            let m_sans = eng.measure_width("m", "sans-serif", 20.0, 400.0, false);
+            let i_sans = eng.measure_width("i", "sans-serif", 20.0, 400.0, false);
+            assert!(m_sans > i_sans * 2.0, "expected proportional m ({m_sans}) > 2*i ({i_sans})");
+
+            let m_mono = eng.measure_width("m", "monospace", 20.0, 400.0, false);
+            let i_mono = eng.measure_width("i", "monospace", 20.0, 400.0, false);
+            assert!((m_mono - i_mono).abs() < 0.01, "expected monospace m ({m_mono}) == i ({i_mono})");
+
+            let sample = "mmmmmmmmmmlli";
+            let w_mono = eng.measure_width(sample, "monospace", 72.0, 400.0, false);
+            let w_fake = eng.measure_width(sample, "'FakeFont12345', monospace", 72.0, 400.0, false);
+            let w_real = eng.measure_width(sample, "'DejaVu Sans', monospace", 72.0, 400.0, false);
+            assert!((w_fake - w_mono).abs() < 0.001, "fake ({w_fake}) must match fallback ({w_mono})");
+            assert!((w_real - w_mono).abs() > 10.0, "real ({w_real}) must differ from monospace ({w_mono})");
+        });
+    }
+
+    #[test]
+    fn text_metrics_bounding_box_and_descenders() {
+        METRICS_ENGINE.with(|cell| {
+            let mut eng = cell.borrow_mut();
+            let cap = eng.measure_text("H", "sans-serif", 20.0, 400.0, false, TEXT_ALIGN_LEFT, TEXT_BASELINE_ALPHABETIC);
+            let desc = eng.measure_text("g", "sans-serif", 20.0, 400.0, false, TEXT_ALIGN_LEFT, TEXT_BASELINE_ALPHABETIC);
+            let empty = eng.measure_text("", "sans-serif", 20.0, 400.0, false, TEXT_ALIGN_LEFT, TEXT_BASELINE_ALPHABETIC);
+            assert!(cap.width > 0.0);
+            assert!(cap.actual_bounding_box_ascent > 10.0);
+            assert!(cap.actual_bounding_box_descent < 1.0);
+            assert!(desc.actual_bounding_box_descent > 2.0, "g descent={}", desc.actual_bounding_box_descent);
+            assert_eq!(empty.width, 0.0);
+            assert_eq!(empty.actual_bounding_box_right, 0.0);
+            assert!(empty.font_bounding_box_ascent > 10.0);
+            for m in [&cap, &desc, &empty] {
+                for v in [
+                    m.actual_bounding_box_left,
+                    m.actual_bounding_box_right,
+                    m.actual_bounding_box_ascent,
+                    m.actual_bounding_box_descent,
+                    m.font_bounding_box_ascent,
+                    m.font_bounding_box_descent,
+                ] {
+                    assert_eq!(v.fract(), 0.0, "TextMetrics bounding box must be integer px, got {v}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn char_extent_handles_ascii_and_surrogate_pairs() {
+        METRICS_ENGINE.with(|cell| {
+            let mut eng = cell.borrow_mut();
+            let text = "Hi🌍";
+            let e0 = eng.measure_char_extent(text, 0, "sans-serif", 20.0, 400.0, false).unwrap();
+            let e1 = eng.measure_char_extent(text, 1, "sans-serif", 20.0, 400.0, false).unwrap();
+            let e2 = eng.measure_char_extent(text, 2, "sans-serif", 20.0, 400.0, false).unwrap();
+            let e3 = eng.measure_char_extent(text, 3, "sans-serif", 20.0, 400.0, false).unwrap();
+            assert!(eng.measure_char_extent(text, 4, "sans-serif", 20.0, 400.0, false).is_none());
+            assert_eq!(e0.x, 0.0);
+            assert!(e0.width > 0.0);
+            assert!((e1.x - e0.width).abs() < 0.05);
+            assert!((e2.x - e3.x).abs() < 0.001, "both UTF-16 halves map to same emoji");
+            assert!((e2.width - e3.width).abs() < 0.001);
+            assert!(e2.width > 0.0);
+            assert!(e2.height > 15.0);
+        });
+    }
+}

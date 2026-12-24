@@ -1,0 +1,14 @@
+/.zig-cache/
+/.lp-cache
+/.lp-history
+/.lp-history.js
+/.lp-agent.zon
+/zig-pkg/
+zig-out
+lightpanda.id
+/src/rust/target/
+src/snapshot.bin
+result
+/bin/
+__pycache__/
+*.pyc

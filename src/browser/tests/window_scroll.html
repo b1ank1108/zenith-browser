@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="testing.js"></script>
+
+<!-- Room to scroll -->
+<div style="height: 10000px; width: 10000px"></div>
+
+<script id=scrollBy_exists>
+  testing.expectEqual('function', typeof window.scrollBy);
+</script>
+
+<script id=scrollBy_xy>
+  window.scrollTo(0, 0);
+  testing.expectEqual(0, window.scrollX);
+  testing.expectEqual(0, window.scrollY);
+  window.scrollBy(100, 200);
+  testing.expectEqual(100, window.scrollX);
+  testing.expectEqual(200, window.scrollY);
+</script>
+
+<script id=scrollBy_relative>
+  window.scrollTo(100, 100);
+  window.scrollBy(50, 50);
+  testing.expectEqual(150, window.scrollX);
+  testing.expectEqual(150, window.scrollY);
+</script>
+
+<script id=scrollBy_opts>
+  window.scrollTo(0, 0);
+  window.scrollBy({ left: 30, top: 40 });
+  testing.expectEqual(30, window.scrollX);
+  testing.expectEqual(40, window.scrollY);
+</script>
+
+<script id=scrollTo_opts_omitted_axis_untouched>
+  window.scrollTo(30, 40);
+  window.scrollTo({ top: 60 });
+  testing.expectEqual(30, window.scrollX);
+  testing.expectEqual(60, window.scrollY);
+  window.scrollTo({ left: 10 });
+  testing.expectEqual(10, window.scrollX);
+  testing.expectEqual(60, window.scrollY);
+</script>
+
+<script id=scrollBy_negative_clamp>
+  window.scrollTo(10, 10);
+  window.scrollBy(-100, -100);
+  testing.expectEqual(0, window.scrollX);
+  testing.expectEqual(0, window.scrollY);
+</script>
+
+<script id=scrollTo_clamps_to_document>
+  const max = document.documentElement.scrollHeight - document.documentElement.clientHeight;
+  testing.expectTrue(max > 0);
+  window.scrollTo(0, 99999999);
+  testing.expectEqual(max, window.scrollY);
+  window.scrollBy(0, 100);
+  testing.expectEqual(max, window.scrollY);
+
+  const maxX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  testing.expectTrue(maxX > 0);
+  window.scrollTo(99999999, 0);
+  testing.expectEqual(maxX, window.scrollX);
+
+  // Added content extends the limit
+  const more = document.createElement('div');
+  more.style.height = '5000px';
+  document.body.appendChild(more);
+  window.scrollTo(0, 99999999);
+  testing.expectEqual(max + 5000, window.scrollY);
+  more.remove();
+  window.scrollTo(0, 0);
+</script>
+
+<script id=scrollTo_reaches_nested_spacer>
+  // Virtualized lists size an inner spacer inside an auto-height wrapper
+  const outer = document.createElement('div');
+  const spacer = document.createElement('div');
+  spacer.style.height = '20000px';
+  outer.appendChild(spacer);
+  document.body.appendChild(outer);
+  window.scrollTo(0, 99999999);
+  testing.expectTrue(window.scrollY + window.innerHeight >= 20000);
+  testing.expectEqual(document.documentElement.scrollHeight - document.documentElement.clientHeight, window.scrollY);
+  outer.remove();
+  window.scrollTo(0, 0);
+</script>
+
+<script id=element_scroll_events_coalesce_and_preserve_reentrancy type=module>
+  const state = await testing.async();
+  // A scroller with room: a box with nothing to scroll doesn't move
+  const element = document.createElement('div');
+  element.style.cssText = 'height: 50px; overflow: auto';
+  element.innerHTML = '<div style="height: 1000px"></div>';
+  document.body.appendChild(element);
+  let scrolls = 0;
+  let scrollends = 0;
+
+  element.addEventListener('scroll', () => {
+    scrolls++;
+    if (scrolls === 1) {
+      element.scrollTop = 101;
+    }
+  });
+  element.addEventListener('scrollend', () => {
+    scrollends++;
+    if (scrollends === 1) {
+      element.scrollTop = 102;
+    }
+  });
+
+  for (let i = 1; i <= 100; i++) {
+    element.scrollTop = i;
+  }
+  await new Promise(resolve => setTimeout(resolve, 100));
+
+  state.resolve();
+  await state.done(() => {
+    // scroll and scrollend fire together: 101 (set in the scroll handler)
+    // and 102 (set in the scrollend handler) fold into the second pair.
+    testing.expectEqual(2, scrolls);
+    testing.expectEqual(2, scrollends);
+  });
+</script>
+
+<script id=element_scrollBy_noop_does_not_fire_events type=module>
+  const state = await testing.async();
+  const element = document.createElement('div');
+  let scrolls = 0;
+  let scrollends = 0;
+
+  element.addEventListener('scroll', () => scrolls++);
+  element.addEventListener('scrollend', () => scrollends++);
+  element.scrollBy(-1, -1);
+  await new Promise(resolve => setTimeout(resolve, 50));
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, scrolls);
+    testing.expectEqual(0, scrollends);
+  });
+</script>
+
+<script id=nested_root_tags_are_not_roots>
+  // A <body> or <html> placed inside body is sized like any other element,
+  // not as the document root, which recursed forever.
+  const before = document.documentElement.scrollHeight;
+  const nested_body = document.body.appendChild(document.createElement('body'));
+  const nested_html = document.body.appendChild(document.createElement('html'));
+  testing.diverges('an empty block is 5px tall (Chrome: 0)', () => {
+    testing.expectEqual(before + 10, document.documentElement.scrollHeight);
+  });
+  testing.expectTrue(document.documentElement.scrollWidth > 0);
+  nested_body.remove();
+  nested_html.remove();
+</script>
+
+<script id=nested_root_tags_are_ordinary_elements>
+  const nested_root = document.body.appendChild(document.createElement('body'));
+  const nested_child = nested_root.appendChild(document.createElement('div'));
+  nested_child.style.height = '300px';
+  // Sized from its content, not as the viewport or the document.
+  testing.expectEqual(300, nested_root.clientHeight);
+  testing.expectEqual(300, nested_root.scrollHeight);
+  nested_root.remove();
+</script>
+
+<script id=nested_root_tags_extend_the_document>
+  // A nested <body> is an ordinary wrapper, so a spacer inside it extends
+  // the document like one inside a <div>.
+  const spacer_root = document.body.appendChild(document.createElement('body'));
+  const root_spacer = spacer_root.appendChild(document.createElement('div'));
+  root_spacer.style.height = '20000px';
+  testing.expectTrue(document.documentElement.scrollHeight >= 20000);
+  spacer_root.remove();
+</script>
+
+<script id=document_scrolls_to_absolute_boxes>
+  window.scrollTo(0, 0);
+  const root = document.documentElement;
+  const holder = document.body.appendChild(document.createElement('div'));
+  holder.style.cssText = 'width: 100px; height: 100px';
+  const beforeWidth = root.scrollWidth;
+  const beforeHeight = root.scrollHeight;
+  const box = holder.appendChild(document.createElement('div'));
+  box.style.cssText = 'position: absolute; left: 20000px; top: 21000px; width: 100px; height: 100px';
+
+  testing.expectEqual(20100, root.scrollWidth);
+  testing.expectEqual(21100, root.scrollHeight);
+  window.scrollTo(50000, 50000);
+  testing.expectEqual(20100 - root.clientWidth, window.scrollX);
+  testing.expectEqual(21100 - root.clientHeight, window.scrollY);
+  window.scrollTo(0, 0);
+
+  // The positioned overflow must be refreshed even when only an inset moved.
+  box.style.left = '23000px';
+  box.style.top = '24000px';
+  testing.expectEqual(23100, root.scrollWidth);
+  testing.expectEqual(24100, root.scrollHeight);
+
+  // Invisible boxes take up space; boxes which don't render do not.
+  box.style.visibility = 'hidden';
+  testing.expectEqual(24100, root.scrollHeight);
+  box.style.display = 'none';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  box.style.display = 'block';
+
+  // A static overflow clip doesn't trap an abspos box rooted at the viewport.
+  holder.style.overflow = 'hidden';
+  testing.expectEqual(23100, root.scrollWidth);
+  testing.expectEqual(24100, root.scrollHeight);
+
+  // Once the ancestor becomes the containing block, clipping takes effect.
+  holder.style.position = 'relative';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  // A visible axis computes to auto alongside hidden, but not alongside clip.
+  box.style.left = '20px';
+  holder.style.overflow = 'hidden visible';
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  holder.style.overflow = 'clip visible';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+  box.style.left = '23000px';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+  box.style.top = '20px';
+  box.style.left = '23000px';
+  holder.style.overflow = 'visible hidden';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  holder.style.overflow = 'visible clip';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().right), root.scrollWidth);
+  box.style.top = '24000px';
+
+  holder.style.overflow = 'visible';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().right), root.scrollWidth);
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+
+  holder.style.position = 'fixed';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectTrue(root.scrollHeight <= beforeHeight);
+
+  holder.style.position = 'static';
+  box.style.visibility = 'visible';
+  box.style.left = '-500px';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  box.style.left = '23000px';
+  testing.expectEqual(23100, root.scrollWidth);
+  holder.remove();
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+</script>

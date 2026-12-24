@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<head>
+  <script src="../testing.js"></script>
+</head>
+
+<body>
+  <canvas id=c width=64 height=32></canvas>
+</body>
+
+<!--
+  There is no rasterizer: every 2D draw call is a no-op, so a canvas is always
+  blank and serializes to a fixed 1x1 transparent PNG. A real browser would
+  size the image to the canvas, but nothing here can observe image dimensions
+  (Image.naturalWidth is always 0).
+-->
+
+<script id=toDataURL_basic>
+{
+  const canvas = document.getElementById('c');
+  const url = canvas.toDataURL();
+  testing.expectEqual('string', typeof url);
+  testing.expectEqual(true, url.startsWith('data:image/png;base64,'));
+  // iVBORw0KGgo is the base64 of the 8-byte PNG signature.
+  testing.expectEqual(true, url.startsWith('data:image/png;base64,iVBORw0KGgo'));
+}
+</script>
+
+<script id=toDataURL_is_stable>
+{
+  const canvas = document.getElementById('c');
+  testing.expectEqual(canvas.toDataURL(), canvas.toDataURL());
+}
+</script>
+
+<script id=toDataURL_is_size_independent>
+{
+  // zenith-hook: canvas2d — real RGBA PNGs encode their canvas dimensions in IHDR.
+  const a = document.createElement('canvas');
+  a.width = 10; a.height = 10;
+  const a2 = document.createElement('canvas');
+  a2.width = 10; a2.height = 10;
+  const b = document.createElement('canvas');
+  b.width = 20; b.height = 20;
+  testing.expectEqual(a.toDataURL(), a2.toDataURL());
+  testing.expectEqual(false, a.toDataURL() === b.toDataURL());
+}
+</script>
+
+<script id=toDataURL_default_size>
+{
+  // Default canvas is 300x150; it must serialize like any other.
+  const canvas = document.createElement('canvas');
+  testing.expectEqual(300, canvas.width);
+  testing.expectEqual(150, canvas.height);
+  testing.expectEqual(true, canvas.toDataURL().startsWith('data:image/png;base64,'));
+}
+</script>
+
+<script id=toDataURL_unsupported_type_falls_back_to_png>
+{
+  const canvas = document.getElementById('c');
+  // Per spec an unsupported type falls back to image/png.
+  testing.expectEqual(true, canvas.toDataURL('image/jpeg').startsWith('data:image/png;base64,'));
+  testing.expectEqual(true, canvas.toDataURL('image/webp', 0.5).startsWith('data:image/png;base64,'));
+}
+</script>
+
+<script id=toDataURL_zero_size>
+{
+  const canvas = document.createElement('canvas');
+  canvas.width = 0;
+  testing.expectEqual('data:,', canvas.toDataURL());
+
+  const other = document.createElement('canvas');
+  other.height = 0;
+  testing.expectEqual('data:,', other.toDataURL());
+}
+</script>
+
+<script id=toBlob_basic type=module>
+{
+  const state = await testing.async();
+  const canvas = document.getElementById('c');
+  testing.expectEqual('function', typeof canvas.toBlob);
+
+  canvas.toBlob((blob) => state.resolve(blob));
+  await state.done((blob) => {
+    testing.expectEqual(true, blob instanceof Blob);
+    testing.expectEqual('image/png', blob.type);
+    // zenith-hook: canvas2d — real 64x32 PNG is larger than the 67-byte 1x1 stub.
+    testing.expectEqual(true, blob.size > 67);
+  });
+}
+</script>
+
+<script id=toBlob_is_async type=module>
+{
+  const state = await testing.async();
+  const canvas = document.getElementById('c');
+  let called = false;
+  canvas.toBlob(function() {
+    called = true;
+    state.resolve();
+  });
+  // The callback runs from a task, never synchronously. Serialization runs in
+  // parallel, so the spec doesn't order it against other tasks (Chrome runs a
+  // setTimeout(0) queued after it first).
+  const sync = called;
+  await state.done(() => {
+    testing.expectEqual(false, sync);
+    testing.expectEqual(true, called);
+  });
+}
+</script>
+
+<script id=toBlob_drains_microtasks type=module>
+{
+  const state = await testing.async();
+  const canvas = document.getElementById('c');
+  const order = [];
+  canvas.toBlob(function() {
+    order.push('callback');
+    Promise.resolve().then(function() { order.push('microtask'); });
+    // Queued from the callback's task, so it runs after that task's
+    // microtask checkpoint.
+    setTimeout(function() {
+      order.push('timer');
+      state.resolve(order.join(','));
+    }, 0);
+  });
+  await state.done((v) => {
+    testing.expectEqual('callback,microtask,timer', v);
+  });
+}
+</script>
+
+<script id=toBlob_zero_size_yields_null type=module>
+{
+  const state = await testing.async();
+  const canvas = document.createElement('canvas');
+  canvas.width = 0;
+  canvas.toBlob((blob) => state.resolve(blob));
+  await state.done((blob) => {
+    testing.expectEqual(null, blob);
+  });
+}
+</script>
+

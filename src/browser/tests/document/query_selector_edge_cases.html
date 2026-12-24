@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<div id="root">
+  <div id="a" class="x">
+    <p id="b" class="y">Para 1</p>
+    <div id="c" class="x y">
+      <span id="d">Span 1</span>
+      <p id="e" class="z">Para 2</p>
+    </div>
+  </div>
+  <article id="f">
+    <div id="g">
+      <p id="h">Para 3</p>
+    </div>
+  </article>
+</div>
+
+<script>
+  function assertList(expected, result) {
+    testing.expectEqual(expected.length, result.length);
+    testing.expectEqual(expected, Array.from(result).map((e) => e.textContent));
+  }
+</script>
+
+<script id=redundantUniversal>
+{
+  // Universal with ID
+  assertList(['Para 1'], document.querySelectorAll('#b'));
+  assertList(['Span 1'], document.querySelectorAll('#d'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#c *'));
+
+  // Universal with combinators
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#c > *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#b + * *'));
+}
+</script>
+
+<script id=multipleClasses>
+{
+  // Multiple class combinations
+  const yClass = document.querySelectorAll('.y');
+  testing.expectEqual(true, yClass.length >= 1);
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('.x.y *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('.y.x *'));
+}
+</script>
+
+<script id=idEdgeCases>
+{
+  // ID with universal
+  assertList(['Para 1'], document.querySelectorAll('*#b'));
+  assertList(['Para 1'], document.querySelectorAll('#b'));
+
+  // ID with tag mismatch (should return empty)
+  assertList([], document.querySelectorAll('div#b'));
+  assertList([], document.querySelectorAll('span#a'));
+}
+</script>
+
+<script id=complexCombinatorChains>
+{
+  // Long combinator chains
+  assertList(['Span 1'], document.querySelectorAll('div > div > div > span'));
+
+  // Mixed combinators
+  assertList(['Para 2'], document.querySelectorAll('#b + div > p'));
+  assertList(['Para 2'], document.querySelectorAll('#b ~ * > p'));
+  assertList(['Para 2'], document.querySelectorAll('p + div > p'));
+}
+</script>
+
+<script id=descendantWithSiblings>
+{
+  // Descendant followed by sibling
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#a div *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#a p ~ div *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#a p + div *'));
+}
+</script>
+
+<script id=notEdgeCases>
+{
+  // :not() with different selectors
+  const notDivArticle = document.querySelectorAll('*:not(div):not(article)');
+  testing.expectEqual(true, notDivArticle.length >= 3);
+
+  assertList(['Para 3'], document.querySelectorAll('#root p:not(.y):not(.z)'));
+
+  // :not() with universal
+  const allButDiv = document.querySelectorAll('#root *:not(div)');
+  testing.expectEqual(true, allButDiv.length >= 3);
+
+  // :not() with ID
+  const allP = document.querySelectorAll('p:not(#nonexistent)');
+  testing.expectEqual(true, allP.length >= 3);
+  assertList(['Para 1', 'Para 3'], document.querySelectorAll('p:not(#e)'));
+
+  // :not() with class
+  const notClasses = document.querySelectorAll('#root *:not(.x):not(.y):not(.z)');
+  testing.expectEqual(true, notClasses.length >= 2);
+}
+</script>
+
+<script id=pseudoClassCombinations>
+{
+  // First/last child combinations
+  assertList(['Para 1'], document.querySelectorAll('#a > p:first-child'));
+  assertList(['Span 1'], document.querySelectorAll('#c > :first-child'));
+  assertList(['Para 2'], document.querySelectorAll('#c > :last-child'));
+
+  // nth-child with combinators
+  assertList(['Span 1'], document.querySelectorAll('#c > :nth-child(1)'));
+  assertList(['Para 2'], document.querySelectorAll('#c > :nth-child(2)'));
+  assertList(['Span 1'], document.querySelectorAll('#c > :nth-child(odd)'));
+  assertList(['Para 2'], document.querySelectorAll('#c > :nth-child(even)'));
+}
+</script>
+
+<script id=whitespaceMadness>
+{
+  // Excessive whitespace
+  assertList(['Para 2'], document.querySelectorAll('  #a   >   div   >   p  '));
+  assertList(['Para 2'], document.querySelectorAll('  p  +  div  >  p  '));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('   #b   ~   div   *   '));
+}
+</script>
+
+<script id=compoundSelectorMadness>
+{
+  // Very long compound selectors
+  assertList(['Para 1'], document.querySelectorAll('p#b.y'));
+  assertList(['Para 1'], document.querySelectorAll('#b.y'));
+  assertList(['Para 1'], document.querySelectorAll('.y#b'));
+  assertList(['Para 1'], document.querySelectorAll('p.y#b'));
+  assertList(['Para 1'], document.querySelectorAll('*.y#b'));
+  assertList(['Para 1'], document.querySelectorAll('*#b.y'));
+  assertList(['Para 1'], document.querySelectorAll('#b.y'));
+
+  // Multiple classes in different orders
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('.x.y *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('.y.x *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('div.x.y *'));
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('div.y.x *'));
+}
+</script>
+
+<script id=rootBoundaries>
+{
+  // Root itself can match in ancestor searches
+  const a = document.getElementById('a');
+  const divChildren = a.querySelectorAll('div *');
+  testing.expectEqual(true, divChildren.length >= 2);
+
+  const c = document.getElementById('c');
+  const cDivChildren = c.querySelectorAll('div *');
+  // c itself is a div, so its children match
+  testing.expectEqual(2, cDivChildren.length);
+}
+</script>
+
+<script id=siblingEdgeCases>
+{
+  // Sibling selector with descendants
+  assertList(['Span 1', 'Para 2'], document.querySelectorAll('#b + div *'));
+
+  // Multiple sibling hops
+  const root = document.getElementById('root');
+  assertList(['Para 3'], root.querySelectorAll('div ~ article p'));
+  assertList(['Para 3'], root.querySelectorAll('div + article p'));
+}
+</script>
+
+<script id=nonExistentCombinations>
+{
+  // Valid selectors that don't match anything
+  assertList([], document.querySelectorAll('p > div'));
+  assertList([], document.querySelectorAll('span > p'));
+  assertList([], document.querySelectorAll('#a + #b'));
+  assertList([], document.querySelectorAll('#b + #a'));
+  assertList([], document.querySelectorAll('article > article'));
+  assertList([], document.querySelectorAll('span.x'));
+  assertList([], document.querySelectorAll('p#a'));
+  assertList([], document.querySelectorAll('.nonexistent'));
+  assertList([], document.querySelectorAll('#nonexistent'));
+  assertList([], document.querySelectorAll('video'));
+}
+</script>
+
+<script id=universalCombinations>
+{
+  // Universal in different positions
+  const universalDesc = document.querySelectorAll('* * * p');
+  testing.expectEqual(true, universalDesc.length >= 2);
+
+  const universalChild = document.querySelectorAll('* > * > * > *');
+  testing.expectEqual(true, universalChild.length >= 1);
+
+  const mixedUniversal = document.querySelectorAll('* > * > p');
+  testing.expectEqual(true, mixedUniversal.length >= 1);
+}
+</script>
+
+<script id=subsequentSiblingSharedAncestry>
+{
+  const make = (html) => {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    return div;
+  };
+
+  // Every candidate sibling shares the parent, so the first one decides
+  const spaced = make('<div class=space><i>1</i><i hidden>2</i><i>3</i><i>4</i></div><div class=other><i>5</i><i>6</i></div>');
+  assertList(['3', '4'], spaced.querySelectorAll('.space > :not([hidden]) ~ :not([hidden])'));
+  assertList(['3', '4'], spaced.querySelectorAll('.space :not([hidden]) ~ :not([hidden])'));
+  assertList(['6'], spaced.querySelectorAll('.other > * ~ *'));
+  assertList([], spaced.querySelectorAll('.missing > * ~ *'));
+  assertList(['3', '4'], spaced.firstChild.querySelectorAll(':scope > :not([hidden]) ~ :not([hidden])'));
+
+  // A sibling hop to the left still needs every candidate tried: the
+  // nearest .b fails (its previous sibling isn't .a), an earlier one matches
+  const backtrack = make('<i class=a></i><i class=b>1</i><i class=b>2</i><i class=c>3</i>');
+  assertList(['3'], backtrack.querySelectorAll('.a + .b ~ .c'));
+
+  // A `~` hop to the left: the nearest candidate searched a superset of the
+  // siblings an earlier one would, wherever a `+` sits further left
+  const chained = make('<i class=x></i><i class=y></i><i class=b>1</i><i class=b>2</i><i class=c>3</i><i class=y></i><i class=b>4</i><i class=c>5</i>');
+  assertList(['2', '4'], chained.querySelectorAll('.y ~ .b ~ .b'));
+  assertList(['3', '5'], chained.querySelectorAll('.x + .y ~ .b ~ .c'));
+  assertList(['3', '5'], chained.querySelectorAll('div > .x ~ .b ~ .c'));
+  assertList([], chained.querySelectorAll('.missing > .x ~ .b ~ .c'));
+}
+</script>
+
+<script id=nth_child_extreme_coefficients>
+{
+  const d = document.createElement('div');
+  d.innerHTML = '<p>1</p><p>2</p><p>3</p>';
+  document.body.appendChild(d);
+  const all = (selector) => d.querySelectorAll(selector);
+  const huge = '1'.repeat(40);
+
+  // An+B at the edge of i32: no n >= 0 gives an index >= 1
+  testing.expectEqual(null, d.querySelector('p:nth-child(-n-2147483647)'));
+  testing.expectEqual(null, d.querySelector('p:nth-child(-n-2147483648)'));
+  assertList([], all('p:nth-child(2147483647n+2147483647)'));
+  assertList([], all('p:nth-last-child(-n-2147483647)'));
+  assertList([], all('p:nth-child(2147483647)'));
+  assertList([], all('p:nth-child(-2147483648)'));
+
+  // An integer beyond i32 is clamped to it
+  assertList([], all('p:nth-child(2147483648)'));
+  assertList([], all('p:nth-child(-2147483649)'));
+  assertList([], all(`p:nth-child(${huge})`));
+  assertList([], all(`p:nth-child(-${huge})`));
+  assertList([], all(`p:nth-child(n+${huge})`));
+  assertList([], all(`p:nth-child(-n - ${huge})`));
+  assertList([], all(`p:nth-last-of-type(-${huge}n - ${huge})`));
+
+  // A coefficient beyond half the i32 range never matches, even where
+  // An+B does give the index
+  assertList(['1'], all('p:nth-child(1073741823n+1)'));
+  assertList([], all('p:nth-child(1073741824n+1)'));
+  assertList([], all('p:nth-child(99999999999n+1)'));
+  assertList([], all(`p:nth-of-type(${huge}n+1)`));
+  assertList(['1'], all('p:nth-child(-1073741824n+1)'));
+  assertList([], all('p:nth-child(-1073741825n+1)'));
+  assertList(['1', '2', '3'], all('p:nth-child(-n+1073741823)'));
+  assertList([], all('p:nth-child(-n+1073741824)'));
+  assertList([], all(`p:nth-child(-n+${huge})`));
+  assertList(['1', '2', '3'], all('p:nth-child(n-1073741824)'));
+  assertList([], all('p:nth-child(n-1073741825)'));
+  assertList([], all('p:nth-last-child(n - 99999999999)'));
+  assertList(['1'], all('p:nth-child(1073741823n+1 of p)'));
+  assertList([], all('p:nth-child(99999999999n+1 of p)'));
+  assertList([], all('p:nth-last-child(-n+99999999999 of p)'));
+
+  // "n-<digits>" without a space is one identifier, which isn't clamped:
+  // digits that don't fit make the selector invalid
+  testing.expectError('SyntaxError', () => all('p:nth-child(n-2147483649)'));
+  testing.expectError('SyntaxError', () => all('p:nth-child(-n-2147483649)'));
+  testing.expectError('SyntaxError', () => all('p:nth-child(+2n-99999999999)'));
+  testing.expectError('SyntaxError', () => all(`p:nth-last-of-type(n-${huge})`));
+  testing.expectError('SyntaxError', () => all('p:nth-child(n-99999999999 of p)'));
+  assertList([], all('p:nth-child(n- 2147483649)'));
+  assertList([], all('p:nth-child(n -2147483649)'));
+
+  d.remove();
+}
+</script>
