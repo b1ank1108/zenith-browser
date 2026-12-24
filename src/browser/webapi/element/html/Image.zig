@@ -56,6 +56,9 @@ _natural_height: u32 = 0,
 // Hash of the URL the last update selected, so a <picture> mutation that
 // leaves the selection unchanged doesn't restart the load.
 _selected_hash: u64 = 0,
+_has_selected_source: bool = false, // zenith-hook: fingerprint
+_has_alt_text: bool = false, // zenith-hook: fingerprint
+_sized_placeholder: bool = false, // zenith-hook: fingerprint
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
@@ -121,28 +124,68 @@ fn getNaturalHeight(self: *const Image) u32 {
     return self._natural_height;
 }
 
-fn getWidth(self: *const Image) u32 {
-    return self.getDimension("width", self._natural_width);
+pub const broken_placeholder_size: u32 = 16; // zenith-hook: fingerprint
+
+fn getWidth(self: *Image, frame: *Frame) u32 { // zenith-hook: fingerprint
+    return parseHtmlDimension(self.asConstElement(), "width") orelse self.fallbackDimension(self._natural_width, frame);
 }
 
 fn setWidth(self: *Image, value: u32, frame: *Frame) !void {
     return self.setDimension("width", value, frame);
 }
 
-fn getHeight(self: *const Image) u32 {
-    return self.getDimension("height", self._natural_height);
+fn getHeight(self: *Image, frame: *Frame) u32 { // zenith-hook: fingerprint
+    return parseHtmlDimension(self.asConstElement(), "height") orelse self.fallbackDimension(self._natural_height, frame);
 }
 
 fn setHeight(self: *Image, value: u32, frame: *Frame) !void {
     return self.setDimension("height", value, frame);
 }
 
-// We don't know. Use the attribute if it exists. Fallback to the natural siz
-fn getDimension(self: *const Image, comptime attr: []const u8, natural: u32) u32 {
-    const value = self.asConstElement().getAttributeInterned(attr) orelse return natural;
-    const parsed = reflection.parseInteger(value) orelse return natural;
+fn fallbackDimension(self: *Image, natural: u32, frame: *Frame) u32 {
+    if (natural > 0) return natural;
+    return if (self.isBrokenPlaceholder(frame)) broken_placeholder_size else 0;
+}
+
+/// HTML Living Standard + Blink broken-image placeholder box (16x16): applies
+/// only to connected, visible images with a failed non-empty source, empty or
+/// absent `alt`, and no explicit HTML or CSS width/height.
+pub fn isBrokenPlaceholder(self: *Image, frame: *Frame) bool { // zenith-hook: fingerprint
+    if (!self._broken or !self._complete or !self._has_selected_source or self._has_alt_text or self._natural_width != 0 or self._natural_height != 0) {
+        return false;
+    }
+    const element = self.asElement();
+    if (!element.asNode().isConnected()) {
+        return false;
+    }
+    const owner = element.ownerFrame(frame) orelse return false;
+    if (!element.isVisible(frame)) {
+        return false;
+    }
+    if (parseHtmlDimension(element, "width") != null or parseHtmlDimension(element, "height") != null) {
+        return false;
+    }
+    const style_manager = &owner._style_manager;
+    if (style_manager.declaredSize(element, .width) != null or
+        style_manager.declaredSize(element, .height) != null or
+        !style_manager.takesNaturalSize(element, .width) or
+        style_manager.heightPercent(element) != null)
+    {
+        return false;
+    }
+    return true;
+}
+
+fn hasAltText(element: *const Element) bool {
+    const alt = element.getAttributeInterned("alt") orelse return false;
+    return alt.len > 0;
+}
+
+fn parseHtmlDimension(element: *const Element, comptime attr: []const u8) ?u32 {
+    const value = element.getAttributeInterned(attr) orelse return null;
+    const parsed = reflection.parseInteger(value) orelse return null;
     if (parsed < 0 or parsed > std.math.maxInt(i32)) {
-        return natural;
+        return null;
     }
     return @intCast(parsed);
 }
@@ -268,12 +311,18 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
     self._generation +%= 1;
     self._complete = true;
     self._broken = false;
+    if (self._sized_placeholder) { // zenith-hook: fingerprint
+        self._sized_placeholder = false;
+        Frame.change.imageSized(self.asElement(), frame);
+    }
 
     // Pending decode() calls belong to the previous source and now reject.
     try scheduleDecodeSettle(frame);
 
     const src = self.selectSource(frame);
     self._selected_hash = std.hash.Wyhash.hash(0, src);
+    self._has_selected_source = src.len > 0; // zenith-hook: fingerprint
+    self._has_alt_text = hasAltText(self.asElement()); // zenith-hook: fingerprint
     if (src.len == 0) {
         self._broken = true;
         self.setNaturalSize(0, 0, frame);
@@ -303,11 +352,13 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
 
 /// Its box and aspect ratio follow its natural size: a change restyles it.
 pub fn setNaturalSize(self: *Image, width: u32, height: u32, frame: *Frame) void {
-    if (width == self._natural_width and height == self._natural_height) {
+    const placeholder = self.isBrokenPlaceholder(frame); // zenith-hook: fingerprint
+    if (width == self._natural_width and height == self._natural_height and placeholder == self._sized_placeholder) {
         return;
     }
     self._natural_width = width;
     self._natural_height = height;
+    self._sized_placeholder = placeholder;
     Frame.change.imageSized(self.asElement(), frame);
 }
 
@@ -664,7 +715,13 @@ pub const Build = struct {
         return self.imageAddedCallback(frame);
     }
 
-    pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
+    pub fn attributeChange(element: *Element, name: String, value: String, frame: *Frame) !void {
+        if (name.eql(comptime .wrap("alt"))) { // zenith-hook: fingerprint
+            const img = element.as(Image);
+            img._has_alt_text = value.str().len > 0;
+            syncBrokenPlaceholderLayout(img, frame);
+            return;
+        }
         if (!isSourceAttribute(name)) {
             return;
         }
@@ -674,10 +731,28 @@ pub const Build = struct {
     // Removing the src leaves no request to make, but any in-flight one still
     // has to be invalidated.
     pub fn attributeRemove(element: *Element, name: String, frame: *Frame) !void {
+        if (name.eql(comptime .wrap("alt"))) { // zenith-hook: fingerprint
+            const img = element.as(Image);
+            img._has_alt_text = false;
+            syncBrokenPlaceholderLayout(img, frame);
+            return;
+        }
         if (!isSourceAttribute(name)) {
             return;
         }
         return element.as(Image).imageAddedCallback(frame);
+    }
+
+    pub fn cloned(source: *Element, target: *Element, _: bool, _: *Frame) !void { // zenith-hook: fingerprint
+        target.as(Image)._has_alt_text = source.as(Image)._has_alt_text;
+    }
+
+    fn syncBrokenPlaceholderLayout(img: *Image, frame: *Frame) void {
+        const placeholder = img.isBrokenPlaceholder(frame);
+        if (placeholder != img._sized_placeholder) {
+            img._sized_placeholder = placeholder;
+            Frame.change.imageSized(img.asElement(), frame);
+        }
     }
 
     fn isSourceAttribute(name: String) bool {
@@ -704,4 +779,123 @@ test "WebApi: HTML.Image fetch" {
 
 test "WebApi: HTML.Image layout" {
     try testing.htmlRunner("element/html/image_layout.html", .{ .load_resources = .{ .image = true } });
+}
+
+test "WebApi: HTML.Image broken image placeholder" { // zenith-hook: fingerprint
+    const prev = testing.test_session.load_resources;
+    testing.test_session.load_resources.image = true;
+    defer testing.test_session.load_resources = prev;
+
+    const page = try testing.pageTest("runner/runner1.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\(() => {
+            \\  window.__imgDone = null;
+            \\  const waitSettle = (img, src) => new Promise((resolve) => {
+            \\    img.addEventListener('load', () => resolve('load'), { once: true });
+            \\    img.addEventListener('error', () => resolve('error'), { once: true });
+            \\    img.src = src;
+            \\  });
+            \\  const snap = (img) => {
+            \\    const r = img.getBoundingClientRect();
+            \\    return [img.width, img.height, Math.round(r.width), Math.round(r.height), img.naturalWidth, img.naturalHeight, img.complete].join(',');
+            \\  };
+            \\  (async () => {
+            \\    // 1. Connected visible broken img (404) with pre-error cached rect
+            \\    const broken = document.createElement('img');
+            \\    document.body.appendChild(broken);
+            \\    broken.getBoundingClientRect();
+            \\    const e1 = await waitSettle(broken, '/images/404.png?p1');
+            \\    if (e1 !== 'error') return (window.__imgDone = 'E1:' + e1);
+            \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BROKEN:' + snap(broken));
+            \\
+            \\    // 2. Empty alt="" still gets 16x16; non-empty alt drops placeholder; clearing alt restores 16x16
+            \\    broken.alt = '';
+            \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'EMPTY_ALT:' + snap(broken));
+            \\    broken.alt = 'Missing';
+            \\    if (broken.width !== 0 || broken.height !== 0) return (window.__imgDone = 'WITH_ALT:' + snap(broken));
+            \\    broken.removeAttribute('alt');
+            \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'CLEARED_ALT:' + snap(broken));
+            \\
+            \\    // 3. Reload to valid image -> 1000x750; fail again -> back to 16x16
+            \\    const eOk = await waitSettle(broken, '/images/ok.png?p2');
+            \\    if (eOk !== 'load' || broken.width !== 1000 || broken.naturalWidth !== 1000) return (window.__imgDone = 'RELOAD_OK:' + snap(broken));
+            \\    const eFail = await waitSettle(broken, '/images/404.png?p3');
+            \\    if (eFail !== 'error' || snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'RELOAD_FAIL:' + snap(broken));
+            \\
+            \\    // 4. Removing src or detaching drops placeholder to 0x0
+            \\    broken.removeAttribute('src');
+            \\    if (broken.width !== 0 || broken.height !== 0) return (window.__imgDone = 'REMOVED_SRC:' + snap(broken));
+            \\    await waitSettle(broken, '/images/404.png?p4');
+            \\    if (snap(broken) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BEFORE_DETACH:' + snap(broken));
+            \\    broken.remove();
+            \\    if (broken.width !== 0 || broken.height !== 0 || broken.naturalWidth !== 0 || broken.getBoundingClientRect().width === 16) return (window.__imgDone = 'DETACHED_AFTER:' + snap(broken));
+            \\
+            \\    // 5. Detached broken img and new Image() stay 0x0
+            \\    const detached = document.createElement('img');
+            \\    await waitSettle(detached, '/images/404.png?p5');
+            \\    if (detached.width !== 0 || detached.height !== 0 || detached.naturalWidth !== 0 || detached.naturalHeight !== 0 || !detached.complete || detached.getBoundingClientRect().width === 16) {
+            \\      return (window.__imgDone = 'DETACHED:' + snap(detached));
+            \\    }
+            \\    const fresh = new Image();
+            \\    if (fresh.width !== 0 || fresh.height !== 0 || fresh.naturalWidth !== 0 || !fresh.complete) return (window.__imgDone = 'NEW_IMAGE');
+            \\
+            \\    // 6. Hidden broken img (display:none) stays 0x0
+            \\    const hidden = document.createElement('img');
+            \\    hidden.style.display = 'none';
+            \\    document.body.appendChild(hidden);
+            \\    await waitSettle(hidden, '/images/404.png?p6');
+            \\    if (snap(hidden) !== '0,0,0,0,0,0,true') return (window.__imgDone = 'HIDDEN:' + snap(hidden));
+            \\
+            \\    // 7. Explicit HTML attributes (including 0x0) and CSS size suppress placeholder
+            \\    const attrs = document.createElement('img');
+            \\    attrs.width = 40; attrs.height = 30;
+            \\    document.body.appendChild(attrs);
+            \\    await waitSettle(attrs, '/images/404.png?p7');
+            \\    if (snap(attrs) !== '40,30,40,30,0,0,true') return (window.__imgDone = 'ATTRS:' + snap(attrs));
+            \\    const zeroAttrs = document.createElement('img');
+            \\    zeroAttrs.setAttribute('width', '0'); zeroAttrs.setAttribute('height', '0');
+            \\    document.body.appendChild(zeroAttrs);
+            \\    await waitSettle(zeroAttrs, '/images/404.png?p8');
+            \\    if (snap(zeroAttrs) !== '0,0,0,0,0,0,true') return (window.__imgDone = 'ZERO_ATTRS:' + snap(zeroAttrs));
+            \\    const cssSized = document.createElement('img');
+            \\    cssSized.style.cssText = 'width:80px;height:24px';
+            \\    document.body.appendChild(cssSized);
+            \\    await waitSettle(cssSized, '/images/404.png?p9');
+            \\    const cr = cssSized.getBoundingClientRect();
+            \\    if (Math.round(cr.width) !== 80 || Math.round(cr.height) !== 24 || cssSized.naturalWidth !== 0) return (window.__imgDone = 'CSS_SIZED:' + snap(cssSized));
+            \\
+            \\    // 8. Unresolvable URL (http://) also renders 16x16 broken placeholder
+            \\    const badUrl = document.createElement('img');
+            \\    document.body.appendChild(badUrl);
+            \\    await waitSettle(badUrl, 'http://');
+            \\    if (snap(badUrl) !== '16,16,16,16,0,0,true') return (window.__imgDone = 'BAD_URL:' + snap(badUrl));
+            \\
+            \\    // 9. Pre-existing non-empty alt suppresses placeholder even before src fails
+            \\    const preAlt = document.createElement('img');
+            \\    preAlt.setAttribute('alt', 'Logo');
+            \\    document.body.appendChild(preAlt);
+            \\    await waitSettle(preAlt, '/images/404.png?p10');
+            \\    if (preAlt.width !== 0 || preAlt.height !== 0 || preAlt.naturalWidth !== 0) return (window.__imgDone = 'PRE_ALT:' + snap(preAlt));
+            \\
+            \\    window.__imgDone = 'OK';
+            \\  })();
+            \\})()
+        , null);
+    }
+
+    var runner = page.session.runner(.{});
+    try runner.waitForScript(page.frame_id, "window.__imgDone !== null", 2000);
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const res = try (try ls.local.exec("window.__imgDone", null)).toStringSlice();
+    try testing.expectString("OK", res);
 }
