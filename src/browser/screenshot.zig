@@ -204,13 +204,16 @@ pub fn preparePng(arena: Allocator, state: RenderTree.State, opts: Opts, frame: 
     if (opts.width == 0 or !(opts.scale > 0 and opts.scale <= 8)) {
         return error.InvalidScreenshotOptions;
     }
+    var canvas_bg: u32 = 0; // zenith-hook: visual_style
+    const content: Prepared.Content = switch (opts.mode) {
+        .reader => .{ .reader = try collect(arena, state, frame) },
+        .layout => .{ .layout = try collectBoxesWithCanvas(arena, state, opts, frame, &canvas_bg) }, // zenith-hook: visual_style
+    };
     return .{
         .opts = opts,
-        .content = switch (opts.mode) {
-            .reader => .{ .reader = try collect(arena, state, frame) },
-            .layout => .{ .layout = try collectBoxes(arena, state, opts, frame) },
-        },
+        .content = content,
         .renderer = try rendererFor(frame),
+        .canvas_bg = canvas_bg, // zenith-hook: visual_style
     };
 }
 
@@ -244,6 +247,7 @@ pub const Prepared = struct {
     opts: Opts,
     content: Content,
     renderer: *Renderer,
+    canvas_bg: u32 = 0, // zenith-hook: visual_style
 
     const Content = union(Mode) {
         reader: []const LpBlock,
@@ -284,6 +288,7 @@ pub const Prepared = struct {
             .clip_h = clip.height,
             .scale = opts.scale,
             .flags = flags,
+            .bg_color = self.canvas_bg, // zenith-hook: visual_style
         };
         const rc = switch (self.content) {
             .reader => |blocks| lp_render_png(self.renderer, blocks.ptr, blocks.len, render_opts, &content_height, &sink, Sink.write),
@@ -368,12 +373,26 @@ const LpBox = extern struct {
     spans_len: usize,
     font_size: f32,
     flags: u32,
+    bg_color: u32 = 0, // zenith-hook: visual_style
+    border_radius: f32 = 0, // zenith-hook: visual_style
+    border_width: [4]f32 = .{ 0, 0, 0, 0 }, // zenith-hook: visual_style
+    border_color: [4]u32 = .{ 0, 0, 0, 0 }, // zenith-hook: visual_style
+    pad_top: f32 = 0, // zenith-hook: visual_style
+    pad_right: f32 = 0, // zenith-hook: visual_style
+    pad_bottom: f32 = 0, // zenith-hook: visual_style
+    pad_left: f32 = 0, // zenith-hook: visual_style
+    opacity: f32 = 1.0, // zenith-hook: visual_style
+    text_align: u8 = TEXT_ALIGN_LEFT, // zenith-hook: visual_style
 };
 
 const BOX_OUTLINE: u32 = 1 << 0;
 const BOX_CLIP: u32 = 1 << 1;
 const BOX_NOWRAP: u32 = 1 << 2;
 const BOX_CLIP_LINES: u32 = 1 << 3;
+
+const TEXT_ALIGN_LEFT: u8 = lp.zenith.visual_style.TEXT_ALIGN_LEFT; // zenith-hook: visual_style
+const TEXT_ALIGN_CENTER: u8 = lp.zenith.visual_style.TEXT_ALIGN_CENTER; // zenith-hook: visual_style
+const TEXT_ALIGN_RIGHT: u8 = lp.zenith.visual_style.TEXT_ALIGN_RIGHT; // zenith-hook: visual_style
 
 const LpRenderOpts = extern struct {
     width: u32,
@@ -384,6 +403,7 @@ const LpRenderOpts = extern struct {
     clip_h: f32,
     scale: f32,
     flags: u32,
+    bg_color: u32 = 0, // zenith-hook: visual_style
 };
 
 const SPAN_BOLD: u32 = 1 << 0;
@@ -542,10 +562,23 @@ const LpAbi = extern struct {
     box_spans_len: u32,
     box_font_size: u32,
     box_flags: u32,
+    box_bg_color: u32, // zenith-hook: visual_style
+    box_border_radius: u32, // zenith-hook: visual_style
+    box_border_width: u32, // zenith-hook: visual_style
+    box_border_color: u32, // zenith-hook: visual_style
+    box_pad_top: u32, // zenith-hook: visual_style
+    box_pad_right: u32, // zenith-hook: visual_style
+    box_pad_bottom: u32, // zenith-hook: visual_style
+    box_pad_left: u32, // zenith-hook: visual_style
+    box_opacity: u32, // zenith-hook: visual_style
+    box_text_align: u32, // zenith-hook: visual_style
     box_outline: u32,
     box_clip: u32,
     box_nowrap: u32,
     box_clip_lines: u32,
+    text_align_left: u32, // zenith-hook: visual_style
+    text_align_center: u32, // zenith-hook: visual_style
+    text_align_right: u32, // zenith-hook: visual_style
 
     opts_size: u32,
     opts_align: u32,
@@ -557,6 +590,7 @@ const LpAbi = extern struct {
     opts_clip_h: u32,
     opts_scale: u32,
     opts_flags: u32,
+    opts_bg_color: u32, // zenith-hook: visual_style
 
     layout_sizeof: u32,
     layout_alignof: u32,
@@ -1206,11 +1240,19 @@ fn isBlockTag(tag: Element.Tag) bool {
 // text starts at its box's top-left corner and wraps at its width; text
 // after a block child starts below that child.
 pub fn collectBoxes(arena: Allocator, state: RenderTree.State, opts: Opts, frame: *Frame) ![]const LpBox {
+    return collectBoxesWithCanvas(arena, state, opts, frame, null); // zenith-hook: visual_style
+}
+
+fn collectBoxesWithCanvas(arena: Allocator, state: RenderTree.State, opts: Opts, frame: *Frame, canvas_bg_out: ?*u32) ![]const LpBox { // zenith-hook: visual_style
+    const canvas_bg = lp.zenith.visual_style.resolveCanvasBackground(state, frame); // zenith-hook: visual_style
+    if (canvas_bg_out) |out| out.* = canvas_bg.color; // zenith-hook: visual_style
     var collector: BoxCollector = .{
         .frame = frame,
         .arena = arena,
         .tree = .{ .frame = frame, .state = state },
         .box_flags = if (opts.outline) BOX_OUTLINE else 0,
+        .canvas_bg_source = canvas_bg.source, // zenith-hook: visual_style
+        .inherited = lp.zenith.visual_style.initialInherited(state.root, frame), // zenith-hook: visual_style
     };
     const root = state.root;
     if (root.is(Element)) |el| {
@@ -1223,6 +1265,9 @@ pub fn collectBoxes(arena: Allocator, state: RenderTree.State, opts: Opts, frame
         collector.origin_y = @floatFromInt(frame.window.getScrollY());
     }
     try collector.render(root, @floatFromInt(opts.width));
+    if (collector.needs_sort) { // zenith-hook: visual_style
+        try lp.zenith.visual_style.sortBoxes(LpBox, arena, collector.boxes.items, collector.paint_keys.items); // zenith-hook: visual_style
+    }
     return collector.boxes.items;
 }
 
@@ -1235,8 +1280,14 @@ const BoxCollector = struct {
     origin_y: f64 = 0,
     // Of an element's box; the text after a block child never has any
     box_flags: u32,
+    canvas_bg_source: ?*Element = null, // zenith-hook: visual_style
 
     boxes: std.ArrayList(LpBox) = .empty,
+    paint_keys: std.ArrayList(lp.zenith.visual_style.PaintKey) = .empty, // zenith-hook: visual_style
+    next_dom_index: u32 = 0, // zenith-hook: visual_style
+    needs_sort: bool = false, // zenith-hook: visual_style
+    stacking: lp.zenith.visual_style.StackingState = .{}, // zenith-hook: visual_style
+    inherited: lp.zenith.visual_style.Inherited = .{}, // zenith-hook: visual_style
     // Content still to render, followed by what closes the element.
     stack: std.ArrayList(Open) = .empty,
     // The text being collected for each open box, innermost last.
@@ -1272,6 +1323,8 @@ const BoxCollector = struct {
         style: Style,
         // The parent's, restored
         hidden: bool,
+        inherited: lp.zenith.visual_style.Inherited, // zenith-hook: visual_style
+        stacking: lp.zenith.visual_style.StackingState, // zenith-hook: visual_style
     };
 
     const BoxClose = struct {
@@ -1280,6 +1333,8 @@ const BoxCollector = struct {
         // A block: the text after it goes below it
         breaks: bool,
         index: u32,
+        inherited: lp.zenith.visual_style.Inherited, // zenith-hook: visual_style
+        stacking: lp.zenith.visual_style.StackingState, // zenith-hook: visual_style
     };
 
     const Style = packed struct {
@@ -1323,6 +1378,12 @@ const BoxCollector = struct {
         spans_start: u32,
         text_start: u32,
         text_flags: u32 = 0,
+        text_color: u32 = 0, // zenith-hook: visual_style
+        box_opacity: f32 = 1.0, // zenith-hook: visual_style
+        text_align: u8 = TEXT_ALIGN_LEFT, // zenith-hook: visual_style
+        pad_left: f32 = 0, // zenith-hook: visual_style
+        pad_right: f32 = 0, // zenith-hook: visual_style
+        stacking: lp.zenith.visual_style.StackingState = .{}, // zenith-hook: visual_style
         pending_space: bool = false,
     };
 
@@ -1377,7 +1438,16 @@ const BoxCollector = struct {
         const style: Style = .of(el, tag);
         const content = self.tree.content(el, display == .flex or display == .grid);
         const parent_hidden = self.hidden;
+        const parent_inherited = self.inherited; // zenith-hook: visual_style
+        const parent_stacking = self.stacking; // zenith-hook: visual_style
         self.hidden = hidden;
+        self.inherited = lp.zenith.visual_style.stepInherited(parent_inherited, el, tag, owner); // zenith-hook: visual_style
+        const facts = style_manager.hitFacts(el); // zenith-hook: visual_style
+        const dom_index = self.next_dom_index; // zenith-hook: visual_style
+        self.next_dom_index += 1; // zenith-hook: visual_style
+        const stack_step = try lp.zenith.visual_style.stepStacking(self.arena, parent_stacking, el, facts, self.inherited.own_opacity, dom_index, style_manager); // zenith-hook: visual_style
+        self.stacking = stack_step.state; // zenith-hook: visual_style
+        if (stack_step.non_trivial) self.needs_sort = true; // zenith-hook: visual_style
 
         // An item of a column flex or a one-column grid is blockified,
         // whatever its display: a block of its own (flowRole and alongside
@@ -1385,14 +1455,14 @@ const BoxCollector = struct {
         const stacked = role == .line and isStackedItem(el, style_manager);
 
         // Lays out as a box of its own: a block, a positioned box, a flex
-        // row's item or a table cell, a grid item, a replaced element
-        const owns_box = role != .line or stacked or isReplaced(tag) or switch (style_manager.alongside(el)) {
+        // row's item or a table cell, a grid item, a replaced or inline-block element
+        const owns_box = role != .line or stacked or isReplaced(tag) or (!facts.contents and !style_manager.isPlainInline(el)) or switch (style_manager.alongside(el)) { // zenith-hook: visual_style
             .row, .grid, .float => true,
             .block, .line => false,
         };
         if (owns_box == false) {
             self.applyStyle(style, 1);
-            return self.open(.init(content), .{ .inline_element = .{ .style = style, .hidden = parent_hidden } });
+            return self.open(.init(content), .{ .inline_element = .{ .style = style, .hidden = parent_hidden, .inherited = parent_inherited, .stacking = parent_stacking } });
         }
 
         const breaks = role == .block or stacked;
@@ -1402,6 +1472,7 @@ const BoxCollector = struct {
         const x = finite(el.horizontalPosition(self.frame) - self.origin_x);
         const y = finite(page_layout.boxTop(el, owner) - self.origin_y);
         const width = finite(page_layout.boxWidth(el, owner));
+        const height = finite(page_layout.boxHeight(el, owner)); // zenith-hook: visual_style
         const font_size = finite(style_manager.computedFontSize(el));
         var flags = self.box_flags;
         if (self.hidden) {
@@ -1421,17 +1492,29 @@ const BoxCollector = struct {
         if (style_manager.whiteSpace(el).wrap == false) {
             flags |= BOX_NOWRAP;
         }
+        const visual = lp.zenith.visual_style.resolveBoxVisual(el, width, height, self.inherited, self.canvas_bg_source, self.hidden, owner); // zenith-hook: visual_style
         const index: u32 = @intCast(self.boxes.items.len);
         try self.boxes.append(self.arena, .{
             .x = x,
             .y = y,
             .width = width,
-            .height = finite(page_layout.boxHeight(el, owner)),
+            .height = height,
             .spans = &.{},
             .spans_len = 0,
             .font_size = font_size,
             .flags = flags,
+            .bg_color = visual.bg_color,
+            .border_radius = visual.border_radius,
+            .border_width = visual.border_width,
+            .border_color = visual.border_color,
+            .pad_top = visual.pad_top,
+            .pad_right = visual.pad_right,
+            .pad_bottom = visual.pad_bottom,
+            .pad_left = visual.pad_left,
+            .opacity = visual.opacity,
+            .text_align = visual.text_align,
         });
+        try self.paint_keys.append(self.arena, stack_step.key); // zenith-hook: visual_style
         try self.segments.append(self.arena, .{
             .box = index,
             .x = x,
@@ -1440,17 +1523,23 @@ const BoxCollector = struct {
             .font_size = font_size,
             .spans_start = @intCast(self.spans.items.len),
             .text_start = @intCast(self.text.items.len),
+            .box_opacity = visual.opacity,
+            .text_align = visual.text_align,
+            .pad_left = visual.border_width[3] + visual.pad_left,
+            .pad_right = visual.border_width[1] + visual.pad_right,
+            .stacking = self.stacking,
         });
 
         self.applyStyle(style, 1);
         if (tag == .img) {
             if (el.getAttributeInterned("alt")) |alt| {
-                self.italic += 1;
+                const prev_italic = self.inherited.css_italic; // zenith-hook: visual_style
+                self.inherited.css_italic = true; // zenith-hook: visual_style
                 try self.renderText(alt);
-                self.italic -= 1;
+                self.inherited.css_italic = prev_italic; // zenith-hook: visual_style
             }
         }
-        return self.open(.init(content), .{ .box = .{ .style = style, .hidden = parent_hidden, .breaks = breaks, .index = index } });
+        return self.open(.init(content), .{ .box = .{ .style = style, .hidden = parent_hidden, .breaks = breaks, .index = index, .inherited = parent_inherited, .stacking = parent_stacking } });
     }
 
     fn isStackedItem(el: *Element, style_manager: *StyleManager) bool {
@@ -1467,10 +1556,14 @@ const BoxCollector = struct {
             .inline_element => |inline_el| {
                 self.applyStyle(inline_el.style, -1);
                 self.hidden = inline_el.hidden;
+                self.inherited = inline_el.inherited; // zenith-hook: visual_style
+                self.stacking = inline_el.stacking; // zenith-hook: visual_style
             },
             .box => |b| {
                 self.applyStyle(b.style, -1);
                 self.hidden = b.hidden;
+                self.inherited = b.inherited; // zenith-hook: visual_style
+                self.stacking = b.stacking; // zenith-hook: visual_style
                 try self.endSegment(self.segment());
                 _ = self.segments.pop();
                 if (b.breaks) {
@@ -1493,14 +1586,22 @@ const BoxCollector = struct {
         }
     }
 
-    fn currentFlags(self: *const BoxCollector) u32 {
-        var flags: u32 = 0;
-        if (self.bold > 0) flags |= SPAN_BOLD;
-        if (self.italic > 0) flags |= SPAN_ITALIC;
-        if (self.link > 0) flags |= SPAN_UNDERLINE | SPAN_HAS_COLOR;
-        if (self.mono > 0 or self.pre > 0) flags |= SPAN_MONO;
-        if (self.hidden) flags |= SPAN_HIDDEN;
-        return flags;
+    fn currentSpanStyle(self: *const BoxCollector, seg: *const Segment) lp.zenith.visual_style.SpanStyle { // zenith-hook: visual_style
+        return lp.zenith.visual_style.resolveSpanStyle(
+            self.inherited,
+            seg.box_opacity,
+            self.link > 0,
+            self.mono > 0 or self.pre > 0,
+            self.hidden,
+            LINK_COLOR,
+            SPAN_BOLD,
+            SPAN_ITALIC,
+            SPAN_UNDERLINE,
+            SPAN_MONO,
+            SPAN_STRIKE,
+            SPAN_HAS_COLOR,
+            SPAN_HIDDEN,
+        );
     }
 
     fn renderText(self: *BoxCollector, text: []const u8) Error!void {
@@ -1542,13 +1643,21 @@ const BoxCollector = struct {
                 .spans_len = 0,
                 .font_size = seg.font_size,
                 .flags = 0,
+                .pad_left = seg.pad_left,
+                .pad_right = seg.pad_right,
+                .opacity = seg.box_opacity,
+                .text_align = seg.text_align,
             });
+            const dom_index = self.next_dom_index; // zenith-hook: visual_style
+            self.next_dom_index += 1; // zenith-hook: visual_style
+            try self.paint_keys.append(self.arena, lp.zenith.visual_style.anonymousBoxKey(seg.stacking, dom_index)); // zenith-hook: visual_style
         }
-        const flags = self.currentFlags();
-        if (self.text.items.len > seg.text_start and flags != seg.text_flags) {
+        const span_style = self.currentSpanStyle(seg); // zenith-hook: visual_style
+        if (self.text.items.len > seg.text_start and (span_style.flags != seg.text_flags or span_style.color != seg.text_color)) { // zenith-hook: visual_style
             try self.flushSpan(seg);
         }
-        seg.text_flags = flags;
+        seg.text_flags = span_style.flags; // zenith-hook: visual_style
+        seg.text_color = span_style.color; // zenith-hook: visual_style
         try self.text.appendSlice(self.arena, text);
     }
 
@@ -1559,7 +1668,7 @@ const BoxCollector = struct {
             .text = copy.ptr,
             .len = copy.len,
             .flags = seg.text_flags,
-            .color = if (seg.text_flags & SPAN_HAS_COLOR != 0) LINK_COLOR else 0,
+            .color = seg.text_color, // zenith-hook: visual_style
             .href = "",
             .href_len = 0,
         });
@@ -1635,10 +1744,23 @@ test "browser.screenshot: rust abi matches" {
         .box_spans_len = @offsetOf(LpBox, "spans_len"),
         .box_font_size = @offsetOf(LpBox, "font_size"),
         .box_flags = @offsetOf(LpBox, "flags"),
+        .box_bg_color = @offsetOf(LpBox, "bg_color"), // zenith-hook: visual_style
+        .box_border_radius = @offsetOf(LpBox, "border_radius"), // zenith-hook: visual_style
+        .box_border_width = @offsetOf(LpBox, "border_width"), // zenith-hook: visual_style
+        .box_border_color = @offsetOf(LpBox, "border_color"), // zenith-hook: visual_style
+        .box_pad_top = @offsetOf(LpBox, "pad_top"), // zenith-hook: visual_style
+        .box_pad_right = @offsetOf(LpBox, "pad_right"), // zenith-hook: visual_style
+        .box_pad_bottom = @offsetOf(LpBox, "pad_bottom"), // zenith-hook: visual_style
+        .box_pad_left = @offsetOf(LpBox, "pad_left"), // zenith-hook: visual_style
+        .box_opacity = @offsetOf(LpBox, "opacity"), // zenith-hook: visual_style
+        .box_text_align = @offsetOf(LpBox, "text_align"), // zenith-hook: visual_style
         .box_outline = BOX_OUTLINE,
         .box_clip = BOX_CLIP,
         .box_nowrap = BOX_NOWRAP,
         .box_clip_lines = BOX_CLIP_LINES,
+        .text_align_left = TEXT_ALIGN_LEFT, // zenith-hook: visual_style
+        .text_align_center = TEXT_ALIGN_CENTER, // zenith-hook: visual_style
+        .text_align_right = TEXT_ALIGN_RIGHT, // zenith-hook: visual_style
 
         .opts_size = @sizeOf(LpRenderOpts),
         .opts_align = @alignOf(LpRenderOpts),
@@ -1650,6 +1772,7 @@ test "browser.screenshot: rust abi matches" {
         .opts_clip_h = @offsetOf(LpRenderOpts, "clip_h"),
         .opts_scale = @offsetOf(LpRenderOpts, "scale"),
         .opts_flags = @offsetOf(LpRenderOpts, "flags"),
+        .opts_bg_color = @offsetOf(LpRenderOpts, "bg_color"), // zenith-hook: visual_style
 
         .layout_sizeof = @sizeOf(LpLayout),
         .layout_alignof = @alignOf(LpLayout),

@@ -1351,6 +1351,16 @@ mod tests {
             spans_len: 1,
             font_size,
             flags: 0,
+            bg_color: 0,
+            border_radius: 0.0,
+            border_width: [0.0; 4],
+            border_color: [0; 4],
+            pad_top: 0.0,
+            pad_right: 0.0,
+            pad_bottom: 0.0,
+            pad_left: 0.0,
+            opacity: 1.0,
+            text_align: crate::TEXT_ALIGN_LEFT,
         };
         let opts = crate::LpRenderOpts {
             width,
@@ -1361,6 +1371,7 @@ mod tests {
             clip_h: 0.0,
             scale: 1.0,
             flags: 0,
+            bg_color: 0,
         };
         let mut content_h: u32 = 0;
         let mut png_bytes = Vec::new();
@@ -1503,6 +1514,277 @@ mod tests {
             (115..=140).contains(&semi_min_g),
             "expected 50% alpha red blended over white (~127), min_g={semi_min_g}"
         );
+
+        unsafe { crate::lp_render_free(r) };
+    }
+
+    fn render_boxes_rgba(
+        r: *mut crate::Renderer,
+        boxes: &[crate::LpBox],
+        opts: crate::LpRenderOpts,
+    ) -> Vec<u8> {
+        let mut content_h: u32 = 0;
+        let mut png_bytes = Vec::new();
+        let rc = unsafe {
+            crate::lp_render_boxes_png(
+                r,
+                boxes.as_ptr(),
+                boxes.len(),
+                opts,
+                &mut content_h,
+                (&mut png_bytes as *mut Vec<u8>).cast(),
+                collect_png_bytes,
+            )
+        };
+        assert_eq!(rc, crate::RC_OK);
+        let dec = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        let mut reader = dec.read_info().unwrap();
+        let mut rgba = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut rgba).unwrap();
+        rgba.truncate(info.buffer_size());
+        rgba
+    }
+
+    fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * width + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    }
+
+    fn ink_bounds_x(rgba: &[u8], width: u32, y0: u32, y1: u32) -> Option<(u32, u32)> {
+        let mut min_x = u32::MAX;
+        let mut max_x = 0;
+        for y in y0..y1 {
+            for x in 0..width {
+                let px = pixel_at(rgba, width, x, y);
+                if px[0] < 220 || px[1] < 220 || px[2] < 220 {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+        }
+        if min_x <= max_x {
+            Some((min_x, max_x))
+        } else {
+            None
+        }
+    }
+
+    fn plain_box(x: f32, y: f32, width: f32, height: f32) -> crate::LpBox {
+        crate::LpBox {
+            x,
+            y,
+            width,
+            height,
+            spans: std::ptr::null(),
+            spans_len: 0,
+            font_size: 16.0,
+            flags: 0,
+            bg_color: 0,
+            border_radius: 0.0,
+            border_width: [0.0; 4],
+            border_color: [0; 4],
+            pad_top: 0.0,
+            pad_right: 0.0,
+            pad_bottom: 0.0,
+            pad_left: 0.0,
+            opacity: 1.0,
+            text_align: crate::TEXT_ALIGN_LEFT,
+        }
+    }
+
+    fn plain_opts(width: u32, height: u32, bg_color: u32) -> crate::LpRenderOpts {
+        crate::LpRenderOpts {
+            width,
+            height,
+            clip_x: 0.0,
+            clip_y: 0.0,
+            clip_w: 0.0,
+            clip_h: 0.0,
+            scale: 1.0,
+            flags: 0,
+            bg_color,
+        }
+    }
+
+    #[test]
+    fn render_boxes_paints_canvas_bg_rounded_rect_border_alpha_and_opacity() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        // Canvas background: semi-transparent blue over white -> ~(128, 128, 255)
+        let mut card = plain_box(20.0, 20.0, 80.0, 60.0);
+        card.bg_color = 0xffff_0000; // opaque red
+        card.border_radius = 12.0;
+        card.border_width = [4.0, 4.0, 4.0, 4.0];
+        card.border_color = [0xff00_ff00; 4]; // opaque green
+
+        let mut overlay = plain_box(40.0, 30.0, 40.0, 40.0);
+        overlay.bg_color = 0x8000_0000; // 50% black
+        overlay.opacity = 1.0;
+
+        let mut faded = plain_box(110.0, 20.0, 30.0, 30.0);
+        faded.bg_color = 0xff00_0000; // black at opacity 0.5
+        faded.opacity = 0.5;
+
+        let mut invisible = plain_box(110.0, 55.0, 30.0, 25.0);
+        invisible.bg_color = 0xffff_ff00;
+        invisible.opacity = 0.0;
+
+        let rgba = render_boxes_rgba(
+            r,
+            &[card, overlay, faded, invisible],
+            plain_opts(160, 100, 0x8000_00ff),
+        );
+
+        // Outside all boxes: canvas bg composited over white.
+        let bg_px = pixel_at(&rgba, 160, 5, 5);
+        assert!((126..=130).contains(&bg_px[0]), "bg r={}", bg_px[0]);
+        assert!((126..=130).contains(&bg_px[1]), "bg g={}", bg_px[1]);
+        assert_eq!(bg_px[2], 255);
+        assert_eq!(bg_px[3], 255);
+
+        // Rounded outer corner (20, 20) clipped away -> stays canvas bg!
+        assert_eq!(pixel_at(&rgba, 160, 20, 20), bg_px);
+
+        // Top border center (60, 22) -> opaque green.
+        assert_eq!(pixel_at(&rgba, 160, 60, 22), [0, 255, 0, 255]);
+
+        // Inside red card (30, 50), outside overlay -> opaque red.
+        assert_eq!(pixel_at(&rgba, 160, 30, 50), [255, 0, 0, 255]);
+
+        // Inside semi-transparent overlay over red card (60, 50) -> ~(128, 0, 0).
+        let over_px = pixel_at(&rgba, 160, 60, 50);
+        assert!((125..=130).contains(&over_px[0]), "overlay r={}", over_px[0]);
+        assert_eq!(over_px[1], 0);
+        assert_eq!(over_px[2], 0);
+
+        // Faded black box (opacity 0.5) over canvas ~(128, 128, 255) -> ~(64, 64, 128).
+        let fade_px = pixel_at(&rgba, 160, 125, 35);
+        assert!((60..=68).contains(&fade_px[0]), "faded r={}", fade_px[0]);
+        assert!((124..=132).contains(&fade_px[2]), "faded b={}", fade_px[2]);
+
+        // Opacity 0 box paints nothing -> stays canvas bg.
+        assert_eq!(pixel_at(&rgba, 160, 125, 65), bg_px);
+
+        unsafe { crate::lp_render_free(r) };
+    }
+
+    #[test]
+    fn render_boxes_honors_padding_border_inset_and_text_align() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let text = "AB";
+        let span = crate::LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags: 0,
+            color: 0,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+
+        let mut left_box = plain_box(10.0, 10.0, 180.0, 40.0);
+        left_box.spans = &span;
+        left_box.spans_len = 1;
+        left_box.border_width = [2.0, 2.0, 2.0, 4.0];
+        left_box.pad_left = 20.0;
+        left_box.pad_right = 20.0;
+        left_box.pad_top = 8.0;
+        left_box.text_align = crate::TEXT_ALIGN_LEFT;
+
+        let mut center_box = left_box;
+        center_box.text_align = crate::TEXT_ALIGN_CENTER;
+
+        let mut right_box = left_box;
+        right_box.text_align = crate::TEXT_ALIGN_RIGHT;
+
+        let mut nowrap_center = center_box;
+        nowrap_center.flags = crate::BOX_NOWRAP;
+
+        let rgba_left = render_boxes_rgba(r, &[left_box], plain_opts(200, 60, 0));
+        let rgba_center = render_boxes_rgba(r, &[center_box], plain_opts(200, 60, 0));
+        let rgba_right = render_boxes_rgba(r, &[right_box], plain_opts(200, 60, 0));
+        let rgba_nowrap_center = render_boxes_rgba(r, &[nowrap_center], plain_opts(200, 60, 0));
+
+        let (lx0, lx1) = ink_bounds_x(&rgba_left, 200, 10, 50).expect("left ink");
+        let (cx0, cx1) = ink_bounds_x(&rgba_center, 200, 10, 50).expect("center ink");
+        let (rx0, rx1) = ink_bounds_x(&rgba_right, 200, 10, 50).expect("right ink");
+        let (ncx0, ncx1) = ink_bounds_x(&rgba_nowrap_center, 200, 10, 50).expect("nowrap center ink");
+
+        // Left starts at x=10 + border_left=4 + pad_left=20 = 34.
+        assert!(lx0 >= 33 && lx0 <= 38, "left inset failed: lx0={lx0}");
+        // Right ends near x=10 + 180 - border_right=2 - pad_right=20 = 168.
+        assert!(rx1 >= 162 && rx1 <= 170, "right align failed: rx1={rx1}");
+        // Center sits strictly between left and right, roughly symmetric around ~101.
+        let center_mid = (cx0 + cx1) / 2;
+        assert!(cx0 > lx0 + 40 && cx1 < rx1 - 40, "center bounds wrong: ({cx0},{cx1}) vs ({lx0},{lx1})..({rx0},{rx1})");
+        assert!((96..=106).contains(&center_mid), "center mid={center_mid}");
+        assert!((ncx0 as i32 - cx0 as i32).abs() <= 2 && (ncx1 as i32 - cx1 as i32).abs() <= 2,
+            "nowrap center mismatch: ({ncx0},{ncx1}) vs ({cx0},{cx1})");
+
+        unsafe { crate::lp_render_free(r) };
+    }
+
+    #[test]
+    fn render_boxes_paints_per_side_borders_scales_text_opacity_and_rejects_nan() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let mut box_sides = plain_box(10.0, 10.0, 60.0, 40.0);
+        box_sides.border_width = [4.0, 4.0, 4.0, 4.0];
+        box_sides.border_color = [
+            0xffff_0000, // top red
+            0xff00_ff00, // right green
+            0xff00_00ff, // bottom blue
+            0xffff_ff00, // left yellow
+        ];
+        let rgba = render_boxes_rgba(r, &[box_sides], plain_opts(80, 60, 0));
+        assert_eq!(pixel_at(&rgba, 80, 40, 11), [255, 0, 0, 255]);
+        assert_eq!(pixel_at(&rgba, 80, 68, 30), [0, 255, 0, 255]);
+        assert_eq!(pixel_at(&rgba, 80, 40, 48), [0, 0, 255, 255]);
+        assert_eq!(pixel_at(&rgba, 80, 11, 30), [255, 255, 0, 255]);
+
+        // Box opacity scales text ink darkness.
+        let text = "MMMM";
+        let span = crate::LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags: crate::SPAN_HAS_COLOR,
+            color: 0xff00_0000,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+        let mut solid_txt = plain_box(4.0, 4.0, 150.0, 50.0);
+        solid_txt.spans = &span;
+        solid_txt.spans_len = 1;
+        solid_txt.font_size = 36.0;
+        let mut half_txt = solid_txt;
+        half_txt.opacity = 0.5;
+        let solid_rgba = render_boxes_rgba(r, &[solid_txt], plain_opts(160, 60, 0));
+        let half_rgba = render_boxes_rgba(r, &[half_txt], plain_opts(160, 60, 0));
+        let solid_min = solid_rgba.chunks_exact(4).map(|p| p[0]).min().unwrap();
+        let half_min = half_rgba.chunks_exact(4).map(|p| p[0]).min().unwrap();
+        assert!(solid_min <= 10, "solid_min={solid_min}");
+        assert!((118..=138).contains(&half_min), "half_min={half_min}");
+
+        // Non-finite opacity must return RC_INVALID.
+        let mut bad = plain_box(0.0, 0.0, 20.0, 20.0);
+        bad.opacity = f32::NAN;
+        let mut content_h = 0;
+        let mut sink_buf = Vec::new();
+        let rc = unsafe {
+            crate::lp_render_boxes_png(
+                r,
+                &bad,
+                1,
+                plain_opts(40, 40, 0),
+                &mut content_h,
+                (&mut sink_buf as *mut Vec<u8>).cast(),
+                collect_png_bytes,
+            )
+        };
+        assert_eq!(rc, crate::RC_INVALID);
 
         unsafe { crate::lp_render_free(r) };
     }

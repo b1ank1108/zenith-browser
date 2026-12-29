@@ -113,11 +113,16 @@ pub const BOX_NOWRAP: u32 = 1 << 2;
 /// shouldn't be lost).
 pub const BOX_CLIP_LINES: u32 = 1 << 3;
 
+pub const TEXT_ALIGN_LEFT: u8 = 0; // zenith-hook: visual_style
+pub const TEXT_ALIGN_CENTER: u8 = 1; // zenith-hook: visual_style
+pub const TEXT_ALIGN_RIGHT: u8 = 2; // zenith-hook: visual_style
+
 /// A box placed by the page's own layout (`lp_render_boxes_png`), in CSS px
 /// from the top-left of the output. Its text starts at the box's top-left
 /// corner and wraps at its width (unless BOX_NOWRAP), but isn't clipped to
 /// it unless BOX_CLIP or BOX_CLIP_LINES.
 #[repr(C)]
+#[derive(Clone, Copy)] // zenith-hook: visual_style
 pub struct LpBox {
     pub x: f32,
     pub y: f32,
@@ -127,6 +132,16 @@ pub struct LpBox {
     pub spans_len: usize,
     pub font_size: f32,
     pub flags: u32,
+    pub bg_color: u32, // zenith-hook: visual_style
+    pub border_radius: f32, // zenith-hook: visual_style
+    pub border_width: [f32; 4], // zenith-hook: visual_style
+    pub border_color: [u32; 4], // zenith-hook: visual_style
+    pub pad_top: f32, // zenith-hook: visual_style
+    pub pad_right: f32, // zenith-hook: visual_style
+    pub pad_bottom: f32, // zenith-hook: visual_style
+    pub pad_left: f32, // zenith-hook: visual_style
+    pub opacity: f32, // zenith-hook: visual_style
+    pub text_align: u8, // zenith-hook: visual_style
 }
 
 /// The bytes belong to the caller and must outlive the renderer and every
@@ -152,6 +167,7 @@ pub struct LpRenderOpts {
     /// Device pixel ratio.
     pub scale: f32,
     pub flags: u32,
+    pub bg_color: u32, // zenith-hook: visual_style
 }
 
 /// A laid-out document in layout px (scale 1), as flat arrays: blocks own a
@@ -340,10 +356,23 @@ pub struct LpAbi {
     pub box_spans_len: u32,
     pub box_font_size: u32,
     pub box_flags: u32,
+    pub box_bg_color: u32, // zenith-hook: visual_style
+    pub box_border_radius: u32, // zenith-hook: visual_style
+    pub box_border_width: u32, // zenith-hook: visual_style
+    pub box_border_color: u32, // zenith-hook: visual_style
+    pub box_pad_top: u32, // zenith-hook: visual_style
+    pub box_pad_right: u32, // zenith-hook: visual_style
+    pub box_pad_bottom: u32, // zenith-hook: visual_style
+    pub box_pad_left: u32, // zenith-hook: visual_style
+    pub box_opacity: u32, // zenith-hook: visual_style
+    pub box_text_align: u32, // zenith-hook: visual_style
     pub box_outline: u32,
     pub box_clip: u32,
     pub box_nowrap: u32,
     pub box_clip_lines: u32,
+    pub text_align_left: u32, // zenith-hook: visual_style
+    pub text_align_center: u32, // zenith-hook: visual_style
+    pub text_align_right: u32, // zenith-hook: visual_style
 
     pub opts_size: u32,
     pub opts_align: u32,
@@ -355,6 +384,7 @@ pub struct LpAbi {
     pub opts_clip_h: u32,
     pub opts_scale: u32,
     pub opts_flags: u32,
+    pub opts_bg_color: u32, // zenith-hook: visual_style
 
     pub layout_sizeof: u32,
     pub layout_alignof: u32,
@@ -499,10 +529,23 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         box_spans_len: offset_of!(LpBox, spans_len) as u32,
         box_font_size: offset_of!(LpBox, font_size) as u32,
         box_flags: offset_of!(LpBox, flags) as u32,
+        box_bg_color: offset_of!(LpBox, bg_color) as u32, // zenith-hook: visual_style
+        box_border_radius: offset_of!(LpBox, border_radius) as u32, // zenith-hook: visual_style
+        box_border_width: offset_of!(LpBox, border_width) as u32, // zenith-hook: visual_style
+        box_border_color: offset_of!(LpBox, border_color) as u32, // zenith-hook: visual_style
+        box_pad_top: offset_of!(LpBox, pad_top) as u32, // zenith-hook: visual_style
+        box_pad_right: offset_of!(LpBox, pad_right) as u32, // zenith-hook: visual_style
+        box_pad_bottom: offset_of!(LpBox, pad_bottom) as u32, // zenith-hook: visual_style
+        box_pad_left: offset_of!(LpBox, pad_left) as u32, // zenith-hook: visual_style
+        box_opacity: offset_of!(LpBox, opacity) as u32, // zenith-hook: visual_style
+        box_text_align: offset_of!(LpBox, text_align) as u32, // zenith-hook: visual_style
         box_outline: BOX_OUTLINE,
         box_clip: BOX_CLIP,
         box_nowrap: BOX_NOWRAP,
         box_clip_lines: BOX_CLIP_LINES,
+        text_align_left: TEXT_ALIGN_LEFT as u32, // zenith-hook: visual_style
+        text_align_center: TEXT_ALIGN_CENTER as u32, // zenith-hook: visual_style
+        text_align_right: TEXT_ALIGN_RIGHT as u32, // zenith-hook: visual_style
 
         opts_size: size_of::<LpRenderOpts>() as u32,
         opts_align: align_of::<LpRenderOpts>() as u32,
@@ -514,6 +557,7 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         opts_clip_h: offset_of!(LpRenderOpts, clip_h) as u32,
         opts_scale: offset_of!(LpRenderOpts, scale) as u32,
         opts_flags: offset_of!(LpRenderOpts, flags) as u32,
+        opts_bg_color: offset_of!(LpRenderOpts, bg_color) as u32, // zenith-hook: visual_style
 
         layout_sizeof: size_of::<LpLayout>() as u32,
         layout_alignof: align_of::<LpLayout>() as u32,
@@ -1098,6 +1142,12 @@ struct BoxItem {
     y: f32,
     width: f32,
     height: f32,
+    text_x: f32, // zenith-hook: visual_style
+    text_y: f32, // zenith-hook: visual_style
+    bg_color: Option<Rgba>, // zenith-hook: visual_style
+    border_radius: f32, // zenith-hook: visual_style
+    border_width: [f32; 4], // zenith-hook: visual_style
+    border_color: [Option<Rgba>; 4], // zenith-hook: visual_style
     /// The taller of the box and its text
     extent: f32,
     /// How far a glyph can reach past its line box
@@ -1124,6 +1174,206 @@ struct Rgba(u8, u8, u8, u8);
 impl Rgba {
     fn packed(self) -> u32 {
         (self.0 as u32) << 16 | (self.1 as u32) << 8 | self.2 as u32
+    }
+
+    fn with_opacity(self, opacity: f32) -> Rgba { // zenith-hook: visual_style
+        if opacity >= 1.0 || self.3 == 0 {
+            return self;
+        }
+        let a = ((self.3 as f32) * opacity.clamp(0.0, 1.0))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        Rgba(self.0, self.1, self.2, a)
+    }
+}
+
+fn color_with_opacity(argb: u32, opacity: f32) -> Option<Rgba> { // zenith-hook: visual_style
+    let a = (argb >> 24) as u8;
+    if a == 0 || !(opacity > 0.0) {
+        return None;
+    }
+    let eff = Rgba(
+        ((argb >> 16) & 0xff) as u8,
+        ((argb >> 8) & 0xff) as u8,
+        (argb & 0xff) as u8,
+        a,
+    )
+    .with_opacity(opacity);
+    (eff.3 > 0).then_some(eff)
+}
+
+fn composite_over_white(argb: u32) -> Color { // zenith-hook: visual_style
+    let a = (argb >> 24) as u8;
+    if a == 0 {
+        return Color::WHITE;
+    }
+    let r = ((argb >> 16) & 0xff) as u32;
+    let g = ((argb >> 8) & 0xff) as u32;
+    let b = (argb & 0xff) as u32;
+    if a == 255 {
+        return Color::from_rgba8(r as u8, g as u8, b as u8, 255);
+    }
+    let af = a as u32;
+    let inv = 255 - af;
+    let cr = ((r * af + 255 * inv + 127) / 255) as u8;
+    let cg = ((g * af + 255 * inv + 127) / 255) as u8;
+    let cb = ((b * af + 255 * inv + 127) / 255) as u8;
+    Color::from_rgba8(cr, cg, cb, 255)
+}
+
+fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, radius: f32) { // zenith-hook: visual_style
+    if !(w > 0.0 && h > 0.0) {
+        return;
+    }
+    let r = radius.max(0.0).min(w * 0.5).min(h * 0.5);
+    if r <= 0.001 {
+        if let Some(rect) = Rect::from_xywh(x, y, w, h) {
+            pb.push_rect(rect);
+        }
+        return;
+    }
+    let k = r * 0.552_284_8_f32;
+    let (x0, y0, x1, y1) = (x, y, x + w, y + h);
+    pb.move_to(x0 + r, y0);
+    pb.line_to(x1 - r, y0);
+    pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+    pb.line_to(x1, y1 - r);
+    pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+    pb.line_to(x0 + r, y1);
+    pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+    pb.line_to(x0, y0 + r);
+    pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+    pb.close();
+}
+
+fn paint_box_background(band: &mut Pixmap, item: &BoxItem, x: f32, y: f32) { // zenith-hook: visual_style
+    let Some(bg) = item.bg_color else { return };
+    if !(item.width > 0.0 && item.height > 0.0) {
+        return;
+    }
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(bg.0, bg.1, bg.2, bg.3);
+
+    // Inset rounded background slightly underneath a uniform opaque border so
+    // anti-aliased outer corners never leak background pixels outside the border.
+    let all_opaque_border = item.border_radius > 0.001
+        && item
+            .border_width
+            .iter()
+            .zip(item.border_color.iter())
+            .all(|(&bw, c)| bw >= 1.0 && c.is_some_and(|col| col.3 == 255));
+    let (bx, by, bw, bh, br) = if all_opaque_border {
+        let inset = item
+            .border_width
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min)
+            .min(2.0)
+            * 0.5;
+        (
+            x + inset,
+            y + inset,
+            item.width - 2.0 * inset,
+            item.height - 2.0 * inset,
+            (item.border_radius - inset).max(0.0),
+        )
+    } else {
+        (x, y, item.width, item.height, item.border_radius)
+    };
+    if !(bw > 0.0 && bh > 0.0) {
+        return;
+    }
+    if br <= 0.001 {
+        paint.anti_alias = false;
+        if let Some(rect) = Rect::from_xywh(bx, by, bw, bh) {
+            band.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+        return;
+    }
+    paint.anti_alias = true;
+    let mut pb = PathBuilder::new();
+    push_rounded_rect(&mut pb, bx, by, bw, bh, br);
+    if let Some(path) = pb.finish() {
+        band.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+fn paint_box_borders(band: &mut Pixmap, item: &BoxItem, x: f32, y: f32) { // zenith-hook: visual_style
+    if !(item.width > 0.0 && item.height > 0.0) {
+        return;
+    }
+    let active = [0, 1, 2, 3]
+        .map(|i| (item.border_width[i] > 0.0).then_some(item.border_color[i]).flatten());
+    let Some(first_color) = active.into_iter().flatten().next() else {
+        return;
+    };
+
+    let (w, h) = (item.width, item.height);
+    let mut bt = if active[0].is_some() { item.border_width[0] } else { 0.0 };
+    let mut br = if active[1].is_some() { item.border_width[1] } else { 0.0 };
+    let mut bb = if active[2].is_some() { item.border_width[2] } else { 0.0 };
+    let mut bl = if active[3].is_some() { item.border_width[3] } else { 0.0 };
+    let sx = if bl + br > w && bl + br > 0.0 { w / (bl + br) } else { 1.0 };
+    let sy = if bt + bb > h && bt + bb > 0.0 { h / (bt + bb) } else { 1.0 };
+    let clamp_s = sx.min(sy);
+    bt *= clamp_s;
+    br *= clamp_s;
+    bb *= clamp_s;
+    bl *= clamp_s;
+
+    let same_color = active.into_iter().flatten().all(|c| c == first_color);
+    let all_four = active.iter().all(Option::is_some);
+    if same_color && (item.border_radius <= 0.001 || all_four) {
+        let mut paint = Paint::default();
+        paint.anti_alias = item.border_radius > 0.001;
+        paint.set_color_rgba8(first_color.0, first_color.1, first_color.2, first_color.3);
+        let mut pb = PathBuilder::new();
+        push_rounded_rect(&mut pb, x, y, w, h, item.border_radius);
+        let iw = w - bl - br;
+        let ih = h - bt - bb;
+        if iw > 0.0 && ih > 0.0 {
+            let min_b = bt.min(br).min(bb).min(bl);
+            let inner_r = (item.border_radius - min_b).max(0.0);
+            push_rounded_rect(&mut pb, x + bl, y + bt, iw, ih, inner_r);
+        }
+        if let Some(path) = pb.finish() {
+            band.fill_path(&path, &paint, FillRule::EvenOdd, Transform::identity(), None);
+        }
+        return;
+    }
+
+    let sides: [(Option<Rgba>, [(f32, f32); 4]); 4] = [
+        (
+            active[0],
+            [(x, y), (x + w, y), (x + w - br, y + bt), (x + bl, y + bt)],
+        ),
+        (
+            active[1],
+            [(x + w, y), (x + w, y + h), (x + w - br, y + h - bb), (x + w - br, y + bt)],
+        ),
+        (
+            active[2],
+            [(x + w, y + h), (x, y + h), (x + bl, y + h - bb), (x + w - br, y + h - bb)],
+        ),
+        (
+            active[3],
+            [(x, y + h), (x, y), (x + bl, y + bt), (x + bl, y + h - bb)],
+        ),
+    ];
+    for (col_opt, pts) in sides {
+        let Some(col) = col_opt else { continue };
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        pb.line_to(pts[1].0, pts[1].1);
+        pb.line_to(pts[2].0, pts[2].1);
+        pb.line_to(pts[3].0, pts[3].1);
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.anti_alias = false;
+            paint.set_color_rgba8(col.0, col.1, col.2, col.3);
+            band.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
     }
 }
 
@@ -1348,6 +1598,7 @@ impl Renderer {
         weight: FontWeight,
         line_h: f32,
         scale: f32,
+        opacity: f32, // zenith-hook: visual_style
     ) {
         let root = TextStyle {
             font_family: FontFamily::Source(Cow::Borrowed(if mono {
@@ -1357,7 +1608,7 @@ impl Renderer {
             })),
             font_size: size,
             font_weight: weight,
-            brush: TEXT_COLOR,
+            brush: TEXT_COLOR.with_opacity(opacity), // zenith-hook: visual_style
             line_height: LineHeight::FontSizeRelative(line_h),
             overflow_wrap: OverflowWrap::Anywhere,
             ..Default::default()
@@ -1394,7 +1645,8 @@ impl Renderer {
                     (span.color >> 8) as u8,
                     span.color as u8,
                     if a == 0 { 0xff } else { a }, // zenith-hook: fonts
-                );
+                )
+                .with_opacity(opacity); // zenith-hook: visual_style
                 props.push(StyleProperty::Brush(c));
                 props.push(StyleProperty::UnderlineBrush(Some(c)));
                 props.push(StyleProperty::StrikethroughBrush(Some(c)));
@@ -1460,7 +1712,7 @@ impl Renderer {
             let keep = y < keep_below;
             let mut own = Layout::new();
             let layout = if keep { &mut own } else { &mut scratch };
-            self.text_layout(layout, &block.spans, is_pre, size, weight, line_h, scale);
+            self.text_layout(layout, &block.spans, is_pre, size, weight, line_h, scale, 1.0); // zenith-hook: visual_style
             let pad = if is_pre { PRE_PAD } else { 0.0 };
             layout.break_all_lines(Some(((content_w - indent - 2.0 * pad) * scale).max(1.0)));
             if keep {
@@ -1514,7 +1766,7 @@ impl Renderer {
 
         let slop = READER_SLOP * scale;
         let pad = PRE_PAD * scale;
-        let rc = encode_bands(Strip::new(opts, content_h), sink, |band, top| {
+        let rc = encode_bands(Strip::new(opts, content_h), Color::WHITE, sink, |band, top| { // zenith-hook: visual_style
             let band_h = band.height() as f32;
             for p in &placed {
                 let oy = p.y * scale - top;
@@ -1600,9 +1852,25 @@ impl Renderer {
         let mut items: Vec<BoxItem> = Vec::new();
         let mut spans: Vec<Span> = Vec::new();
         for b in boxes {
-            let finite = [b.x, b.y, b.width, b.height, b.font_size]
-                .iter()
-                .all(|v| v.is_finite());
+            let finite = [
+                b.x,
+                b.y,
+                b.width,
+                b.height,
+                b.font_size,
+                b.border_radius,
+                b.border_width[0],
+                b.border_width[1],
+                b.border_width[2],
+                b.border_width[3],
+                b.pad_top,
+                b.pad_right,
+                b.pad_bottom,
+                b.pad_left,
+                b.opacity,
+            ]
+            .iter()
+            .all(|v| v.is_finite()); // zenith-hook: visual_style
             if !finite {
                 return (0, RC_INVALID);
             }
@@ -1614,22 +1882,56 @@ impl Renderer {
                 BASE_SIZE
             };
             bottom = bottom.max(b.y + b.height.max(0.0));
-            if x >= raster_w || y >= keep_below || x + width <= 0.0 {
+            let opacity = b.opacity.clamp(0.0, 1.0); // zenith-hook: visual_style
+            if !(opacity > 0.0) || x >= raster_w || y >= keep_below || x + width <= 0.0 { // zenith-hook: visual_style
                 continue;
             }
 
             if !spans_from_ffi(&mut spans, b.spans, b.spans_len) {
                 return (0, RC_INVALID);
             }
+            let border_width = [
+                b.border_width[0].max(0.0) * scale,
+                b.border_width[1].max(0.0) * scale,
+                b.border_width[2].max(0.0) * scale,
+                b.border_width[3].max(0.0) * scale,
+            ]; // zenith-hook: visual_style
+            let border_color = [
+                color_with_opacity(b.border_color[0], opacity),
+                color_with_opacity(b.border_color[1], opacity),
+                color_with_opacity(b.border_color[2], opacity),
+                color_with_opacity(b.border_color[3], opacity),
+            ]; // zenith-hook: visual_style
+            let bg_color = color_with_opacity(b.bg_color, opacity); // zenith-hook: visual_style
+            let border_radius = (b.border_radius.max(0.0) * scale)
+                .min(width * 0.5)
+                .min(height * 0.5); // zenith-hook: visual_style
+
+            let inset_top = border_width[0] + b.pad_top.max(0.0) * scale; // zenith-hook: visual_style
+            let inset_right = border_width[1] + b.pad_right.max(0.0) * scale; // zenith-hook: visual_style
+            let inset_bottom = border_width[2] + b.pad_bottom.max(0.0) * scale; // zenith-hook: visual_style
+            let inset_left = border_width[3] + b.pad_left.max(0.0) * scale; // zenith-hook: visual_style
+            let inner_w = (width - inset_left - inset_right).max(1.0); // zenith-hook: visual_style
+            let mut text_x = x + inset_left; // zenith-hook: visual_style
+            let text_y = y + inset_top; // zenith-hook: visual_style
+
             let fit = if b.flags & BOX_CLIP != 0 {
-                Some(Fit { width, height })
+                Some(Fit {
+                    width: (width - inset_left - inset_right).max(0.0),
+                    height: (height - inset_top - inset_bottom).max(0.0),
+                }) // zenith-hook: visual_style
             } else if b.flags & BOX_CLIP_LINES != 0 {
                 Some(Fit {
                     width: f32::INFINITY,
-                    height,
-                })
+                    height: (height - border_width[0] - border_width[2] - b.pad_top.max(0.0) * scale).max(0.0),
+                }) // zenith-hook: visual_style
             } else {
                 None
+            };
+            let alignment = match b.text_align { // zenith-hook: visual_style
+                TEXT_ALIGN_CENTER => Alignment::Center,
+                TEXT_ALIGN_RIGHT => Alignment::End,
+                _ => Alignment::Start,
             };
             let mut text = None;
             let mut extent = height;
@@ -1643,12 +1945,20 @@ impl Renderer {
                     FontWeight::NORMAL,
                     BOX_LINE_HEIGHT,
                     scale,
-                );
+                    opacity,
+                ); // zenith-hook: visual_style
                 let wrap = b.flags & BOX_NOWRAP == 0;
-                layout.break_all_lines(wrap.then_some(width.max(1.0)));
-                layout.align(Alignment::Start, AlignmentOptions::default());
+                layout.break_all_lines(wrap.then_some(inner_w)); // zenith-hook: visual_style
+                layout.align(alignment, AlignmentOptions::default()); // zenith-hook: visual_style
+                if !wrap { // zenith-hook: visual_style
+                    match alignment {
+                        Alignment::Center => text_x += (inner_w - layout.width()).max(0.0) * 0.5,
+                        Alignment::End => text_x += (inner_w - layout.width()).max(0.0),
+                        _ => {}
+                    }
+                }
                 if fit.is_none() {
-                    extent = extent.max(layout.height());
+                    extent = extent.max(inset_top + layout.height()); // zenith-hook: visual_style
                 }
                 text = Some(layout);
             }
@@ -1658,6 +1968,12 @@ impl Renderer {
                     y,
                     width,
                     height,
+                    text_x,
+                    text_y,
+                    bg_color,
+                    border_radius,
+                    border_width,
+                    border_color,
                     extent,
                     slop: font_size * BOX_LINE_HEIGHT * scale,
                     outline: b.flags & BOX_OUTLINE != 0,
@@ -1673,13 +1989,16 @@ impl Renderer {
 
         let mut paint = Paint::default();
         paint.set_color_rgba8(BOX_COLOR.0, BOX_COLOR.1, BOX_COLOR.2, 255);
-        let rc = encode_bands(Strip::new(opts, content_h), sink, |band, top| {
+        let canvas_bg = composite_over_white(opts.bg_color); // zenith-hook: visual_style
+        let rc = encode_bands(Strip::new(opts, content_h), canvas_bg, sink, |band, top| { // zenith-hook: visual_style
             let band_h = band.height() as f32;
             for item in &items {
                 let (x, y) = (item.x, item.y - top);
                 if y - item.slop >= band_h || y + item.extent + item.slop <= 0.0 {
                     continue;
                 }
+                paint_box_background(band, item, x, y); // zenith-hook: visual_style
+                paint_box_borders(band, item, x, y); // zenith-hook: visual_style
                 if item.outline {
                     let (w, h) = (item.width, item.height);
                     // One device px per edge, inside the box. Snapped to
@@ -1699,7 +2018,7 @@ impl Renderer {
                     }
                 }
                 if let Some(layout) = &item.text {
-                    self.draw_layout(band, layout, x, y, item.slop, item.fit);
+                    self.draw_layout(band, layout, item.text_x, item.text_y - top, item.slop, item.fit); // zenith-hook: visual_style
                 }
             }
         });
@@ -1895,8 +2214,8 @@ impl Strip {
 }
 
 /// Streams `strip` to `sink` as PNG, a band of rows at a time: `draw` gets a
-/// white pixmap the raster's width and the raster row its first row is.
-fn encode_bands(strip: Strip, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap, f32)) -> i32 {
+/// `bg`-filled pixmap the raster's width and the raster row its first row is.
+fn encode_bands(strip: Strip, bg: Color, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap, f32)) -> i32 { // zenith-hook: visual_style
     let Some(mut band) = Pixmap::new(strip.raster_w, strip.height.min(BAND_ROWS)) else {
         return RC_NO_RASTER;
     };
@@ -1918,7 +2237,7 @@ fn encode_bands(strip: Strip, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap,
         let columns = strip.x as usize * 4..(strip.x + strip.width) as usize * 4;
         let mut y = strip.y;
         while y < strip.bottom() {
-            band.fill(Color::WHITE);
+            band.fill(bg); // zenith-hook: visual_style
             draw(&mut band, y as f32);
             let rows = band.height().min(strip.bottom() - y);
             for row in band.data().chunks_exact(stride).take(rows as usize) {

@@ -5271,6 +5271,20 @@ pub fn paddingStart(self: *StyleManager, el: *Element, comptime axis: Element.Ax
     return .{ .fraction = 0, .px = @max(0, start.resolve(self, el) orelse 0) };
 }
 
+/// All four padding sides (top, right, bottom, left) from the geometry memo.
+pub fn paddingSides(self: *StyleManager, el: *Element) [4]Percent { // zenith-hook: visual_style
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return @splat(.{ .fraction = 0 });
+    const geometry = self.geometryProps(el);
+    var out: [4]Percent = @splat(.{ .fraction = 0 });
+    inline for ([_]Length{ geometry.padding_top, geometry.padding_right, geometry.padding_bottom, geometry.padding_left }, 0..) |length, i| {
+        if (!length.isNone()) {
+            out[i] = if (length.percentage()) |percent| percent else .{ .fraction = 0, .px = @max(0, length.resolve(self, el) orelse 0) };
+        }
+    }
+    return out;
+}
+
 /// One of el's margins. A length's percentage is of the containing block's
 /// width; auto takes the free space on its side.
 pub const Margin = union(enum) {
