@@ -837,6 +837,16 @@ pub struct LayoutHandle {
     glyphs: Vec<LpGlyph>,
     clusters: Vec<LpCluster>,
     fonts: Vec<LpFont>,
+    _owned_fonts: Vec<Box<[u8]>>, // zenith-hook: fonts
+    _owned_names: Vec<Box<str>>, // zenith-hook: fonts
+}
+
+struct ExportFont { // zenith-hook: fonts
+    data: *const u8,
+    data_len: usize,
+    index: u32,
+    coords: Vec<i16>,
+    used_glyphs: Vec<u32>,
 }
 
 impl LayoutHandle {
@@ -871,26 +881,27 @@ impl LayoutHandle {
             glyphs: Vec::new(),
             clusters: Vec::new(),
             fonts: Vec::new(),
+            _owned_fonts: Vec::new(), // zenith-hook: fonts
+            _owned_names: Vec::new(), // zenith-hook: fonts
         };
-        let (data, name, mono) = FONTS[0];
-        h.fonts.push(LpFont {
+        let (data, _, _) = FONTS[0]; // zenith-hook: fonts
+        let mut export_fonts = vec![ExportFont { // zenith-hook: fonts
             data: data.as_ptr(),
             data_len: data.len(),
             index: 0,
-            name: name.as_ptr(),
-            name_len: name.len(),
-            mono: mono as u8,
-        });
+            coords: Vec::new(),
+            used_glyphs: Vec::new(),
+        }];
         for p in placed {
             let lines = h.lines.len() as u32;
             if p.kind != BLOCK_RULE {
-                h.export_layout(&p.layout, p.x, p.y);
+                h.export_layout(&p.layout, p.x, p.y, &mut export_fonts); // zenith-hook: fonts
             }
             let lines_len = h.lines.len() as u32 - lines;
             let marker_line = match &p.marker {
                 Some(m) => {
                     let at = h.lines.len() as u32;
-                    h.export_layout(&m.layout, m.x, p.y);
+                    h.export_layout(&m.layout, m.x, p.y, &mut export_fonts); // zenith-hook: fonts
                     at
                 }
                 None => LAYOUT_NONE,
@@ -906,27 +917,23 @@ impl LayoutHandle {
                 quote_bars: p.quote_bars,
             });
         }
-        // font_index only knows the bundled faces by name.
-        for f in &mut h.fonts {
-            if let Some(fb) = fallbacks
-                .iter()
-                .find(|fb| fb.data == f.data && fb.index == f.index)
-            {
-                f.name = fb.name.as_ptr();
-                f.name_len = fb.name.len();
-                f.mono = fb.mono as u8;
-            }
-        }
+        h.finalize_fonts(&export_fonts, fallbacks); // zenith-hook: fonts
         h
     }
 
-    fn export_layout(&mut self, layout: &Layout<Rgba>, ox: f32, oy: f32) {
+    fn export_layout(
+        &mut self,
+        layout: &Layout<Rgba>,
+        ox: f32,
+        oy: f32,
+        export_fonts: &mut Vec<ExportFont>, // zenith-hook: fonts
+    ) {
         for line in layout.lines() {
             let m = line.metrics();
             let runs = self.runs.len() as u32;
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(gr) = item {
-                    self.export_run(&gr, oy);
+                    self.export_run(&gr, oy, export_fonts); // zenith-hook: fonts
                 }
             }
             let runs_len = self.runs.len() as u32 - runs;
@@ -936,7 +943,7 @@ impl LayoutHandle {
             let clusters = self.clusters.len() as u32;
             let mut x = m.offset;
             for run in line.runs() {
-                let font = self.font_index(run.font());
+                let font = Self::font_index(export_fonts, run.font(), run.normalized_coords()); // zenith-hook: fonts
                 for cluster in run.visual_clusters() {
                     let range = cluster.text_range();
                     let mut flags = 0;
@@ -946,9 +953,13 @@ impl LayoutHandle {
                     if cluster.is_ligature_continuation() {
                         flags |= CLUSTER_LIGATURE_CONT;
                     }
+                    let glyph = cluster.glyphs().next().map_or(LAYOUT_NONE, |g| g.id); // zenith-hook: fonts
+                    if glyph != LAYOUT_NONE { // zenith-hook: fonts
+                        export_fonts[font as usize].used_glyphs.push(glyph);
+                    }
                     self.clusters.push(LpCluster {
                         font,
-                        glyph: cluster.glyphs().next().map_or(LAYOUT_NONE, |g| g.id),
+                        glyph, // zenith-hook: fonts
                         text_start: range.start as u32,
                         text_len: range.len() as u32,
                         x,
@@ -972,12 +983,19 @@ impl LayoutHandle {
         }
     }
 
-    fn export_run(&mut self, gr: &GlyphRun<Rgba>, oy: f32) {
+    fn export_run(
+        &mut self,
+        gr: &GlyphRun<Rgba>,
+        oy: f32,
+        export_fonts: &mut Vec<ExportFont>, // zenith-hook: fonts
+    ) {
         let run = gr.run();
         let style = gr.style();
         let m = run.metrics();
+        let font = Self::font_index(export_fonts, run.font(), run.normalized_coords()); // zenith-hook: fonts
         let glyphs = self.glyphs.len() as u32;
         for g in gr.glyphs() {
+            export_fonts[font as usize].used_glyphs.push(g.id); // zenith-hook: fonts
             self.glyphs.push(LpGlyph {
                 id: g.id,
                 x: g.x,
@@ -999,7 +1017,6 @@ impl LayoutHandle {
                 color: 0,
             },
         };
-        let font = self.font_index(run.font());
         let glyphs_len = self.glyphs.len() as u32 - glyphs;
         self.runs.push(LpRun {
             font,
@@ -1024,29 +1041,127 @@ impl LayoutHandle {
         });
     }
 
-    fn font_index(&mut self, font: &parley::FontData) -> u32 {
+    fn font_index(export_fonts: &mut Vec<ExportFont>, font: &parley::FontData, coords: &[i16]) -> u32 { // zenith-hook: fonts
         let bytes = font.data.as_ref();
-        if let Some(i) = self
-            .fonts
+        let norm = if coords.iter().all(|&c| c == 0) { &[][..] } else { coords };
+        if let Some(i) = export_fonts
             .iter()
-            .position(|f| f.data == bytes.as_ptr() && f.index == font.index)
+            .position(|f| f.data == bytes.as_ptr() && f.index == font.index && f.coords.as_slice() == norm)
         {
             return i as u32;
         }
-        let (name, mono) = FONTS
-            .iter()
-            .find(|f| f.0.as_ptr() == bytes.as_ptr())
-            .map(|f| (f.1, f.2))
-            .unwrap_or(("DejaVuSans", false));
-        self.fonts.push(LpFont {
+        export_fonts.push(ExportFont {
             data: bytes.as_ptr(),
             data_len: bytes.len(),
             index: font.index,
-            name: name.as_ptr(),
-            name_len: name.len(),
-            mono: mono as u8,
+            coords: norm.to_vec(),
+            used_glyphs: Vec::new(),
         });
-        (self.fonts.len() - 1) as u32
+        (export_fonts.len() - 1) as u32
+    }
+
+    fn finalize_fonts(&mut self, export_fonts: &[ExportFont], fallbacks: &[FallbackFace]) { // zenith-hook: fonts
+        enum Slot<'a> {
+            Static {
+                data: *const u8,
+                data_len: usize,
+                index: u32,
+                name: &'a str,
+                mono: bool,
+            },
+            Owned {
+                font_idx: usize,
+                name_idx: usize,
+                mono: bool,
+            },
+        }
+        let lookup = |entry: &ExportFont| -> (&str, bool) {
+            if let Some(fb) = fallbacks
+                .iter()
+                .find(|fb| fb.data == entry.data && fb.index == entry.index)
+            {
+                return (fb.name.as_str(), fb.mono);
+            }
+            FONTS
+                .iter()
+                .find(|f| f.0.as_ptr() == entry.data)
+                .map(|f| (f.1, f.2))
+                .unwrap_or(("DejaVuSans", false))
+        };
+        let mut used_names = std::collections::HashSet::new();
+        for entry in export_fonts {
+            if entry.coords.is_empty() {
+                used_names.insert(lookup(entry).0.to_string());
+            }
+        }
+        let mut slots = Vec::with_capacity(export_fonts.len());
+        for entry in export_fonts {
+            let (base_name, mono) = lookup(entry);
+            if !entry.coords.is_empty() {
+                let raw = unsafe { std::slice::from_raw_parts(entry.data, entry.data_len) };
+                if let Some((bytes, name)) = font_metrics::instantiate_static_ttf(
+                    raw,
+                    entry.index,
+                    &entry.coords,
+                    &entry.used_glyphs,
+                    base_name,
+                    &mut used_names,
+                ) {
+                    let font_idx = self._owned_fonts.len();
+                    let name_idx = self._owned_names.len();
+                    self._owned_fonts.push(bytes);
+                    self._owned_names.push(name);
+                    slots.push(Slot::Owned {
+                        font_idx,
+                        name_idx,
+                        mono,
+                    });
+                    continue;
+                }
+            }
+            slots.push(Slot::Static {
+                data: entry.data,
+                data_len: entry.data_len,
+                index: entry.index,
+                name: base_name,
+                mono,
+            });
+        }
+        self.fonts.reserve(slots.len());
+        for slot in slots {
+            match slot {
+                Slot::Static {
+                    data,
+                    data_len,
+                    index,
+                    name,
+                    mono,
+                } => self.fonts.push(LpFont {
+                    data,
+                    data_len,
+                    index,
+                    name: name.as_ptr(),
+                    name_len: name.len(),
+                    mono: mono as u8,
+                }),
+                Slot::Owned {
+                    font_idx,
+                    name_idx,
+                    mono,
+                } => {
+                    let bytes = &self._owned_fonts[font_idx];
+                    let name = &self._owned_names[name_idx];
+                    self.fonts.push(LpFont {
+                        data: bytes.as_ptr(),
+                        data_len: bytes.len(),
+                        index: 0,
+                        name: name.as_ptr(),
+                        name_len: name.len(),
+                        mono: mono as u8,
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -1246,6 +1361,32 @@ fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, radiu
     pb.close();
 }
 
+fn background_bounds_under_opaque_border(item: &BoxItem, x: f32, y: f32) -> (f32, f32, f32, f32, f32) { // zenith-hook: visual_style
+    let uniform_opaque_border = item.border_radius > 0.001
+        && item
+            .border_width
+            .iter()
+            .zip(item.border_color.iter())
+            .all(|(&bw, c)| bw >= 1.0 && c.is_some_and(|col| col.3 == 255));
+    if !uniform_opaque_border {
+        return (x, y, item.width, item.height, item.border_radius);
+    }
+    let inset = item
+        .border_width
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min)
+        .min(2.0)
+        * 0.5;
+    (
+        x + inset,
+        y + inset,
+        item.width - 2.0 * inset,
+        item.height - 2.0 * inset,
+        (item.border_radius - inset).max(0.0),
+    )
+}
+
 fn paint_box_background(band: &mut Pixmap, item: &BoxItem, x: f32, y: f32) { // zenith-hook: visual_style
     let Some(bg) = item.bg_color else { return };
     if !(item.width > 0.0 && item.height > 0.0) {
@@ -1254,32 +1395,7 @@ fn paint_box_background(band: &mut Pixmap, item: &BoxItem, x: f32, y: f32) { // 
     let mut paint = Paint::default();
     paint.set_color_rgba8(bg.0, bg.1, bg.2, bg.3);
 
-    // Inset rounded background slightly underneath a uniform opaque border so
-    // anti-aliased outer corners never leak background pixels outside the border.
-    let all_opaque_border = item.border_radius > 0.001
-        && item
-            .border_width
-            .iter()
-            .zip(item.border_color.iter())
-            .all(|(&bw, c)| bw >= 1.0 && c.is_some_and(|col| col.3 == 255));
-    let (bx, by, bw, bh, br) = if all_opaque_border {
-        let inset = item
-            .border_width
-            .iter()
-            .copied()
-            .fold(f32::INFINITY, f32::min)
-            .min(2.0)
-            * 0.5;
-        (
-            x + inset,
-            y + inset,
-            item.width - 2.0 * inset,
-            item.height - 2.0 * inset,
-            (item.border_radius - inset).max(0.0),
-        )
-    } else {
-        (x, y, item.width, item.height, item.border_radius)
-    };
+    let (bx, by, bw, bh, br) = background_bounds_under_opaque_border(item, x, y);
     if !(bw > 0.0 && bh > 0.0) {
         return;
     }
@@ -1401,7 +1517,6 @@ const BAND_ROWS: u32 = 128;
 /// how far outside a band a line can be and still have glyphs reach into it.
 const READER_SLOP: f32 = BASE_SIZE * 2.0 * 1.25;
 
-/// (font, glyph id, variation coords). Deliberately not the size — see draw_glyph_run.
 type GlyphKey = (usize, u32, skrifa::instance::Location); // zenith-hook: fonts
 
 pub struct Renderer {
@@ -2213,8 +2328,6 @@ impl Strip {
     }
 }
 
-/// Streams `strip` to `sink` as PNG, a band of rows at a time: `draw` gets a
-/// `bg`-filled pixmap the raster's width and the raster row its first row is.
 fn encode_bands(strip: Strip, bg: Color, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap, f32)) -> i32 { // zenith-hook: visual_style
     let Some(mut band) = Pixmap::new(strip.raster_w, strip.height.min(BAND_ROWS)) else {
         return RC_NO_RASTER;

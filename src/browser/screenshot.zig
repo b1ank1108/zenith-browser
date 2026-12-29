@@ -1454,8 +1454,6 @@ const BoxCollector = struct {
         // read its own display)
         const stacked = role == .line and isStackedItem(el, style_manager);
 
-        // Lays out as a box of its own: a block, a positioned box, a flex
-        // row's item or a table cell, a grid item, a replaced or inline-block element
         const owns_box = role != .line or stacked or isReplaced(tag) or (!facts.contents and !style_manager.isPlainInline(el)) or switch (style_manager.alongside(el)) { // zenith-hook: visual_style
             .row, .grid, .float => true,
             .block, .line => false,

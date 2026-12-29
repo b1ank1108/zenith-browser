@@ -412,11 +412,9 @@ test "zenith.visual_style: tag weight/style overrides, inline opacity, link inhe
     const link_boxes = try screenshot.collectBoxes(testing.arena_allocator, .{ .root = links.asNode() }, .{ .width = 200, .mode = .layout }, frame);
     try testing.expectEqual(@as(usize, 1), link_boxes.len);
     try testing.expectEqual(@as(usize, 2), link_boxes[0].spans_len);
-    // Unstyled <a> preserves default LINK_COLOR (0x1a0dab); explicit color: inherit takes parent #dc2626.
     try testing.expectEqual(@as(u32, 0x1a0dab), link_boxes[0].spans[0].color);
     try testing.expectEqual(@as(u32, 0xffdc2626), link_boxes[0].spans[1].color);
 
-    // Element-scoped PNG of #links does NOT propagate body background (#112233) to canvas (stays white).
     var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     _ = try screenshot.png(testing.arena_allocator, .{ .root = links.asNode() }, .{
         .width = 120,
@@ -452,4 +450,27 @@ test "zenith.visual_style: opacity stacking context traps children while z-index
 
     try std_testing.expectEqual([4]u8{ 0xef, 0x44, 0x44, 0xff }, img.pixel(40, 30));
     try std_testing.expectEqual([4]u8{ 0x10, 0xb9, 0x81, 0xff }, img.pixel(120, 30));
+}
+
+test "zenith.visual_style: unstyled link with near-zero opacity child paints hidden rather than opaque black" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const img = try renderDocPng(
+        testing.arena_allocator,
+        frame,
+        "body { margin: 0; background: #ffffff; font-size: 24px; }",
+        \\<a href="/x"><span style="opacity: 0.001">隐形链接</span></a>
+    ,
+        160,
+        60,
+    );
+
+    var non_white: u32 = 0;
+    for (0..img.height) |y| {
+        for (0..img.width) |x| {
+            const p = img.pixel(@intCast(x), @intCast(y));
+            if (p[0] < 250 or p[1] < 250 or p[2] < 250) non_white += 1;
+        }
+    }
+    try std_testing.expectEqual(@as(u32, 0), non_white);
 }

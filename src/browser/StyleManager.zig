@@ -259,6 +259,7 @@ has: HasKeys = .{},
 // geometry memo for boxes without an inline style.
 z_index_rules: bool = false,
 translate_rules: bool = false, // zenith-hook: transform_rect
+inline_translate_var: bool = false, // zenith-hook: transform_rect
 
 focus_reach: ?ClassReach = null,
 focus_sizing: Compounds = .{},
@@ -3261,6 +3262,7 @@ fn customDeclared(text: ?[]const u8, name: []const u8) Slot {
 // The custom properties `el` declares changed, the ones reaching `reach`:
 // everything under it inherits them. False when that can't be scoped.
 fn customChanged(self: *StyleManager, el: *Element, reach: Memos) bool {
+    if (self.translate_rules or self.inline_translate_var) self.invalidateTranslate(); // zenith-hook: transform_rect
     if (reach.count() == 0) {
         return true;
     }
@@ -6884,7 +6886,7 @@ pub fn setLastHit(self: *StyleManager, point: HitPoint, element: ?*Element) void
 /// reads it.
 pub fn hitInputWritten(self: *StyleManager) void {
     self.hit_bands.last = null;
-    if (self.translate_rules) self.invalidateTranslate(); // zenith-hook: transform_rect
+    if (self.translate_rules or self.inline_translate_var) self.invalidateTranslate(); // zenith-hook: transform_rect
 }
 
 pub fn hasTranslateRules(self: *StyleManager) bool { // zenith-hook: transform_rect
@@ -6892,10 +6894,16 @@ pub fn hasTranslateRules(self: *StyleManager) bool { // zenith-hook: transform_r
     return self.translate_rules;
 }
 
+pub fn markInlineTranslateVar(self: *StyleManager) void { // zenith-hook: transform_rect
+    self.inline_translate_var = true;
+}
+
 fn invalidateTranslate(self: *StyleManager) void { // zenith-hook: transform_rect
     self.origin_memo = null;
+    self.reach_memo = null;
     self.origin_bumps += 1;
     self.hit_bands.complete = false;
+    self.hit_bands.last = null;
 }
 
 /// Only after hasHitBands returned true

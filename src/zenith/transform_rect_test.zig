@@ -727,3 +727,62 @@ test "zenith.transform_rect: layout stylesheet translate dynamic class, inline, 
     defer testing.allocator.free(result);
     try testing.expectString("OK", result);
 }
+
+test "zenith.transform_rect: inline translate and transform var(--*) invalidation without stylesheet translate rules" {
+    const page = try testing.pageTest("runner/runner1.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    const browser = page.session.browser;
+    browser.setViewportOverride(.{ .width = 1280, .height = 720, .scale = 1 });
+    defer browser.setViewportOverride(null);
+
+    const result = try evalString(frame, testing.allocator,
+        \\(() => {
+        \\  const close = (a, b, tol = 1e-3) => Math.abs(a - b) <= tol;
+        \\  document.documentElement.style.setProperty('--ty', '-50%');
+        \\
+        \\  const modal = document.createElement('div');
+        \\  modal.style.cssText = 'position:fixed; top:50%; left:50%; translate:-50% var(--ty); width:200px; height:100px';
+        \\  const inner = document.createElement('div');
+        \\  inner.style.cssText = 'width:100px; height:50px';
+        \\  modal.appendChild(inner);
+        \\  document.body.appendChild(modal);
+        \\
+        \\  if (!close(modal.offsetTop, 310) || !close(modal.getBoundingClientRect().top, 310)) {
+        \\    return 'BAD_INIT:' + [modal.offsetTop, modal.getBoundingClientRect().top].join(',');
+        \\  }
+        \\  if (!close(inner.offsetTop, 310) || document.elementFromPoint(560, 330) !== inner) {
+        \\    return 'BAD_INIT_INNER:' + inner.offsetTop;
+        \\  }
+        \\
+        \\  document.documentElement.style.setProperty('--ty', '200px');
+        \\  const r1 = modal.getBoundingClientRect();
+        \\  if (!close(modal.offsetTop, 560) || !close(r1.top, 560) || !close(inner.offsetTop, 560)) {
+        \\    return 'BAD_SET_PROP:' + [modal.offsetTop, r1.top, inner.offsetTop].join(',');
+        \\  }
+        \\  if (document.elementFromPoint(560, 330) === inner) return 'BAD_OLD_HIT';
+        \\  if (document.elementFromPoint(560, 580) !== inner) return 'BAD_NEW_HIT';
+        \\
+        \\  document.documentElement.style.removeProperty('--ty');
+        \\  const style = document.createElement('style');
+        \\  style.textContent = ':root { --ty: 200px; } .shifted { --ty: 120px; }';
+        \\  document.head.appendChild(style);
+        \\  modal.style.cssText = 'position:fixed; top:50%; left:50%; transform:translate(-50%, var(--ty)); width:200px; height:100px';
+        \\  if (!close(inner.offsetTop, 560) || document.elementFromPoint(560, 580) !== inner) {
+        \\    return 'BAD_TF_INIT:' + inner.offsetTop;
+        \\  }
+        \\
+        \\  document.documentElement.classList.add('shifted');
+        \\  const r2 = modal.getBoundingClientRect();
+        \\  if (!close(modal.offsetTop, 480) || !close(r2.top, 480) || !close(inner.offsetTop, 480)) {
+        \\    return 'BAD_CLASS_VAR:' + [modal.offsetTop, r2.top, inner.offsetTop].join(',');
+        \\  }
+        \\  if (document.elementFromPoint(560, 580) === inner) return 'BAD_CLASS_OLD_HIT';
+        \\  if (document.elementFromPoint(560, 500) !== inner) return 'BAD_CLASS_NEW_HIT';
+        \\
+        \\  return 'OK';
+        \\})()
+    );
+    defer testing.allocator.free(result);
+    try testing.expectString("OK", result);
+}

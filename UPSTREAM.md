@@ -69,7 +69,7 @@
   - 上游改动面统计：`python3 -I scripts/browser-upstream-surface.py`
   - 上游同步演练/合入：`scripts/browser-upstream-sync.sh --dry-run <upstream-ref>` / `scripts/browser-upstream-sync.sh --apply <upstream-ref>`
 
-## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位 + 中文视觉截图与高频 CSS 布局修复全量登记，共 100 个上游文件、652 处标注）
+## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位 + 中文视觉截图与高频 CSS 布局修复全量登记，共 100 个上游文件、677 处标注）
 
 | 文件 | 钩子模块 | 行号 | 说明 |
 | --- | --- | --- | --- |
@@ -87,7 +87,7 @@
 | `src/Watchdog.zig` | `context_pool` | L50, L146 | `Watchdog.Entry` 新增可选 `timeout_ms: ?u32 = null` 并在 `scan` 中按单行 `entry.timeout_ms orelse timeout_ms` 覆盖全局超时；跨线程读写与 `WatchdogScope` 收拢至 `lp.zenith.runner_hooks` |
 | `src/browser/Page.zig` | `fingerprint` | L157 | `getViewport` 单行调用 `lp.zenith.fingerprint.applyToViewport` 透传 `mobile` 与 `color_gamut_p3` 供媒体查询使用 |
 | `src/browser/Session.zig` | `csp`, `fingerprint`, `human_input`, `init_scripts`, `sink_observer`, `synthetic_events` | L131, L132, L133, L134, L135, L136, L444 | 新增 `csp_enforce`、`sink_observer`、`load_mode`、`zenith_init_scripts`、`zenith_fingerprint` 与 `zenith_input_mode`（默认 `.auto`），`createPage` 单行委托 `lp.zenith.frame_hooks.runInitScripts` |
-| `src/browser/StyleManager.zig` | `transform_rect`, `visual_style` | L261, L3352, L4146, L5275, L6887, L6890, L6895, L7679 | 新增 `translate_rules` 标记与失效路径支持样式表 `translate`/`transform` 规则布局失效，并暴露 `paddingSides` 供 `visual_style` 提取四边内边距 |
+| `src/browser/StyleManager.zig` | `transform_rect`, `visual_style` | L261, L262, L3265, L3354, L4148, L5277, L6889, L6892, L6897, L6901, L7687 | 新增 `translate_rules`/`inline_translate_var` 标记与失效路径支持样式表及内联 `var()` `translate`/`transform` 布局失效，并暴露 `paddingSides` 供 `visual_style` 提取四边内边距 |
 | `src/browser/Viewport.zig` | `fingerprint` | L28, L29 | 增补 `mobile` 与 `color_gamut_p3` 供 CSS MediaQuery 判断 `hover`/`pointer`/`color-gamut` |
 | `src/browser/Runner.zig` | `context_pool`, `fingerprint` | L60, L257, L336, L375, L391, L936 | `WaitCondition` 新增单行 `zenith_wait` 字段并在 `_tick` 经 `lp.zenith.runner_hooks.isMet` 委托 `ActionWait`/`SpaWait` 判定及 3 处 `terminatePending()` 早退检查；同步 `Runner` rAF 单测等待时长以匹配 60Hz（16ms）节拍 |
 | `src/browser/css/MediaQuery.zig` | `fingerprint` | L315, L466, L891, L929 | 补齐 MQ4/MQ5 缺失特征（`hover`/`any-hover`/`pointer`/`any-pointer`/`color`/`monochrome`/`color-gamut`/`display-mode`/`dynamic-range`/`forced-colors`/`inverted-colors`/`resolution`/`aspect-ratio`/`device-aspect-ratio`/`scripting`/`update`/`overflow-block`/`overflow-inline`/`prefers-reduced-transparency`）、修正 `device-width`/`device-height` 读屏尺寸并同步相关单测 |
@@ -133,9 +133,9 @@
 | `src/server/cdp/domains/lp.zig` | `cdp_stealth` | L889 | `cdp.lp: getPageStatus` 显式置空 `zenith_identity` 以继续测试 WebGL 关闭时的诊断计数路径 |
 | `src/server/cdp/domains/log.zig` | `identity` | L365 | 同步 `Log.entryAdded` 单测改用时区/非打印字符拒绝用例 |
 | `src/browser/PageGroup.zig` | `canvas2d` | L194, L336 | 挂载 `_zenith_canvases` 追踪列表并在 `deinit` 统一调用 `lp.zenith.canvas_ffi.destroyAll` 释放 Rust `Canvas2D` 句柄 |
-| `src/browser/layout.zig` | `fonts`, `transform_rect` | L1248–L2912 (12 处) | `LineText`、`measureContentHeight` 与 `textLineHeight` 经 `lp.zenith.canvas_ffi.elementFontSpec` 透传元素字族至共享字形度量；`boxTop`/`boxTopFrom`/`positionedReach`/`originStep`/`placedInsets` 折入内联与样式表双向/百分比 `translate`/`transform` 偏移，并在 `Anchor` 补齐 `inset: 0; margin: auto` 纵向居中 |
+| `src/browser/layout.zig` | `fonts`, `transform_rect` | L1248–L2911 (12 处) | `LineText`、`measureContentHeight` 与 `textLineHeight` 经 `lp.zenith.canvas_ffi.elementFontSpec` 透传元素字族至共享字形度量；`boxTop`/`boxTopFrom`/`positionedReach`/`originStep`/`placedInsets` 折入内联与样式表双向/百分比 `translate`/`transform` 偏移，并在 `Anchor` 补齐 `inset: 0; margin: auto` 纵向居中 |
 | `src/browser/pdf.zig` | `fonts` | L1229 | 因内置 `NotoSansSC-VF.ttf` 已合法覆盖 `日本`，将 `missing glyphs keep their text` 单测样本调整为内置字库未覆盖的韩文 `한글` |
-| `src/browser/screenshot.zig` | `visual_style` | L207–L1775 (100 处) | 扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 契约并接入 `lp.zenith.visual_style`（`html`/`body` 画布背景传播、元素盒视觉样式、继承文字样式、原子行内元素独立建盒与 CSS 2.1 Appendix E `z-index` 层叠排序） |
+| `src/browser/screenshot.zig` | `visual_style` | L207–L1773 (100 处) | 扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 契约并接入 `lp.zenith.visual_style`（`html`/`body` 画布背景传播、元素盒视觉样式、继承文字样式、原子行内元素独立建盒与 CSS 2.1 Appendix E `z-index` 层叠排序） |
 | `src/browser/text_measure.zig` | `fonts` | L22 | `width`、`substringWidth`、`charExtentWithFont`、`fontBox` 与 `LineWrap` 接入共享 Rust `fontique`/`parley`/`skrifa` 字形度量 |
 | `src/browser/webapi/Range.zig` | `fingerprint`, `fonts` | L20, L989, L1003 | `Range.getClientRects` 经 `elementFontSpec` + `text_measure.layoutWithFont` 使用真实字族度量，并经 `lp.zenith.transform_rect.transformRectForElement` 应用所属元素及祖先 CSS 变换 |
 | `src/browser/webapi/canvas/CanvasGradient.zig` | `canvas2d` | L24 | 保留线性/径向/锥形渐变参数与解析后的 RGBA 色标列表供 Rust Canvas 2D 着色器使用 |
@@ -158,7 +158,7 @@
 | `src/browser/webapi/webaudio/BaseAudioContext.zig` | `fingerprint` | L40, L41, L129, L197, L308, L312, L510, L511 | 新增 `createAnalyser()` 与 `createBiquadFilter()`、在 `renderQuantum` 拉动旁路 `AnalyserNode` 并在 `deinit` 覆盖 `.analyser`/`.biquad_filter` 分支 |
 | `src/browser/webapi/webaudio/BiquadFilterNode.zig` | `fingerprint` | L17 | 新增 W3C WebAudio `BiquadFilterNode`（8 种滤波器类型、RBJ 二阶 IIR 逐通道滤波、`getFrequencyResponse` 与单测） |
 | `src/browser/webapi/webaudio/OfflineAudioContext.zig` | `fingerprint` | L282 | 在 `renderSome()` 复制每量子渲染通道后单行调用 `lp.zenith.fingerprint.applyAudioSeed` 接入确定性音频指纹种子（`seed == 0` 零开销位级不变） |
-| `src/rust/render/lib.rs` | `canvas2d`, `fonts`, `visual_style` | L25–L2240 (109 处) | 导出 Rust 模块 `canvas2d` 与 `font_metrics`；内嵌字体基线 `FONTS` 追加开源 Liberation 3 族与官方 SIL OFL `NotoSansSC-VF.ttf`（`wght` 100–900）并启用 `skrifa` 变体坐标、字重缓存键与文字 alpha 绘制；扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 实现画布底色、背景色、圆角、实线边框、透明度、内边距与 `text-align` 光栅化 |
+| `src/rust/render/lib.rs` | `canvas2d`, `fonts`, `visual_style` | L25–L2353 (131 处) | 导出 Rust 模块 `canvas2d` 与 `font_metrics`；内嵌字体基线 `FONTS` 追加开源 Liberation 3 族与官方 SIL OFL `NotoSansSC-VF.ttf`（`wght` 100–900）并启用 `skrifa` 变体坐标、字重缓存键、PDF 导出变体静态 TTF 实例化与文字 alpha 绘制；扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 实现画布底色、背景色、圆角、实线边框、透明度、内边距与 `text-align` 光栅化 |
 | `src/browser/tests/canvas/canvas_rendering_context_2d.html` | `canvas2d` | L177, L234 | 同步真实字形 `measureText` 区间与真实 `isPointInPath` 命中测试断言 |
 | `src/browser/tests/canvas/canvas_serialization.html` | `canvas2d` | L37, L90 | 同步真实尺寸敏感 PNG 序列化与 64x32 Blob 体积断言 |
 | `src/browser/tests/canvas/offscreen_canvas.html` | `canvas2d` | L71, L124 | 同步真实 64x64 OffscreenCanvas Blob 体积与真实 `measureText` 断言 |

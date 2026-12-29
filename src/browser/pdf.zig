@@ -1231,8 +1231,6 @@ test "browser.pdf: missing glyphs keep their text" { // zenith-hook: fonts
     const frame = try testing.createFrame();
     const doc = frame.window._document;
     const div = try doc.createElement("div", null, frame);
-    // Bundled DejaVu and NotoSansSC have no Hangul: both are glyph 0 and,
-    // through ToUnicode alone, would extract as whichever came first.
     try Frame.parse.htmlAsChildren(frame, div.asNode(), "<p>A 한글</p>");
 
     var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);

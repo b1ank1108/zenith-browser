@@ -425,11 +425,13 @@ fn resolvedPropertyFast(
         const inline_style = cur.inlineStyle(owner) orelse return null;
         const block = inline_style.asCSSStyleDeclaration().declarationBlock();
         if (block.find(.all) != null) {
+            style_manager.markInlineTranslateVar();
             return resolvedProperty(cur, id, false, style_manager, owner, scratch);
         }
         const entry = block.find(id) orelse return null;
         const trimmed = std.mem.trim(u8, entry.value(), &std.ascii.whitespace);
         if (containsVar(trimmed)) {
+            style_manager.markInlineTranslateVar();
             return resolvedProperty(cur, id, false, style_manager, owner, scratch);
         }
         if (std.ascii.eqlIgnoreCase(trimmed, "inherit")) {

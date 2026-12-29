@@ -10,7 +10,9 @@ use parley::{
     LineHeight, PositionedLayoutItem, TextStyle, WhiteSpaceCollapse,
 };
 use skrifa::instance::{Location, LocationRef, NormalizedCoord, Size};
-use skrifa::{GlyphId, MetadataProvider};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::TableProvider;
+use skrifa::{GlyphId, MetadataProvider, Tag};
 
 use crate::FONTS;
 
@@ -138,6 +140,399 @@ pub(crate) fn run_location(coords: &[i16]) -> Location {
         *dst = NormalizedCoord::from_bits(bits);
     }
     loc
+}
+
+struct GlyfStats {
+    points: u16,
+    contours: u16,
+    xmin: i16,
+    ymin: i16,
+    xmax: i16,
+    ymax: i16,
+}
+
+#[derive(Default)]
+struct TtfGlyfPen {
+    contours: Vec<Vec<(i16, i16, bool)>>,
+    current: Vec<(i16, i16, bool)>,
+    cur_pt: (f32, f32),
+}
+
+impl TtfGlyfPen {
+    fn quantize(v: f32) -> i16 {
+        v.round().clamp(-16384.0, 16383.0) as i16
+    }
+
+    fn finish_contour(&mut self) {
+        if self.current.len() >= 2 {
+            let first = self.current[0];
+            if let Some(&last) = self.current.last() {
+                if first.2 && last.2 && first.0 == last.0 && first.1 == last.1 {
+                    self.current.pop();
+                }
+            }
+        }
+        if self.current.len() >= 2 {
+            self.contours.push(std::mem::take(&mut self.current));
+        } else {
+            self.current.clear();
+        }
+    }
+
+    fn encode_into(&mut self, out: &mut Vec<u8>) -> Option<GlyfStats> {
+        self.finish_contour();
+        if self.contours.is_empty() {
+            return None;
+        }
+        let total_points: usize = self.contours.iter().map(Vec::len).sum();
+        if total_points == 0
+            || total_points > u16::MAX as usize
+            || self.contours.len() > i16::MAX as usize
+        {
+            return None;
+        }
+        let (mut xmin, mut ymin, mut xmax, mut ymax) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
+        for c in &self.contours {
+            for &(x, y, _) in c {
+                xmin = xmin.min(x);
+                ymin = ymin.min(y);
+                xmax = xmax.max(x);
+                ymax = ymax.max(y);
+            }
+        }
+        out.extend_from_slice(&(self.contours.len() as i16).to_be_bytes());
+        out.extend_from_slice(&xmin.to_be_bytes());
+        out.extend_from_slice(&ymin.to_be_bytes());
+        out.extend_from_slice(&xmax.to_be_bytes());
+        out.extend_from_slice(&ymax.to_be_bytes());
+
+        let mut end_pt: u16 = 0;
+        for c in &self.contours {
+            end_pt += c.len() as u16;
+            out.extend_from_slice(&(end_pt - 1).to_be_bytes());
+        }
+        out.extend_from_slice(&0u16.to_be_bytes());
+
+        for c in &self.contours {
+            for &(_, _, on_curve) in c {
+                out.push(if on_curve { 0x01 } else { 0x00 });
+            }
+        }
+        let mut prev_x: i16 = 0;
+        for c in &self.contours {
+            for &(x, _, _) in c {
+                out.extend_from_slice(&(x - prev_x).to_be_bytes());
+                prev_x = x;
+            }
+        }
+        let mut prev_y: i16 = 0;
+        for c in &self.contours {
+            for &(_, y, _) in c {
+                out.extend_from_slice(&(y - prev_y).to_be_bytes());
+                prev_y = y;
+            }
+        }
+        Some(GlyfStats {
+            points: total_points as u16,
+            contours: self.contours.len() as u16,
+            xmin,
+            ymin,
+            xmax,
+            ymax,
+        })
+    }
+}
+
+impl OutlinePen for TtfGlyfPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.finish_contour();
+        self.cur_pt = (x, y);
+        self.current.push((Self::quantize(x), Self::quantize(y), true));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.cur_pt = (x, y);
+        let pt = (Self::quantize(x), Self::quantize(y), true);
+        if self.current.last() != Some(&pt) {
+            self.current.push(pt);
+        }
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.cur_pt = (x, y);
+        self.current.push((Self::quantize(cx0), Self::quantize(cy0), false));
+        self.current.push((Self::quantize(x), Self::quantize(y), true));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (x0, y0) = self.cur_pt;
+        let (ax, ay) = ((x0 + cx0) * 0.5, (y0 + cy0) * 0.5);
+        let (mx, my) = ((cx0 + cx1) * 0.5, (cy0 + cy1) * 0.5);
+        let (dx, dy) = ((cx1 + x) * 0.5, (cy1 + y) * 0.5);
+        let (bx, by) = ((ax + mx) * 0.5, (ay + my) * 0.5);
+        let (cx, cy) = ((mx + dx) * 0.5, (my + dy) * 0.5);
+        let (midx, midy) = ((bx + cx) * 0.5, (by + cy) * 0.5);
+        let (q1x, q1y) = (
+            (3.0 * (ax + bx) - (x0 + midx)) * 0.25,
+            (3.0 * (ay + by) - (y0 + midy)) * 0.25,
+        );
+        let (q2x, q2y) = (
+            (3.0 * (cx + dx) - (midx + x)) * 0.25,
+            (3.0 * (cy + dy) - (midy + y)) * 0.25,
+        );
+        self.quad_to(q1x, q1y, midx, midy);
+        self.quad_to(q2x, q2y, x, y);
+    }
+
+    fn close(&mut self) {
+        self.finish_contour();
+    }
+}
+
+fn unmap_avar(font_ref: &skrifa::FontRef, axis_index: usize, norm: f32) -> f32 {
+    let Ok(avar) = font_ref.avar() else {
+        return norm;
+    };
+    let Some(Ok(seg)) = avar.axis_segment_maps().get(axis_index) else {
+        return norm;
+    };
+    let maps = seg.axis_value_maps();
+    if maps.len() < 2 {
+        return norm;
+    }
+    if norm <= maps[0].to_coordinate().to_f32() {
+        return maps[0].from_coordinate().to_f32();
+    }
+    for pair in maps.windows(2) {
+        let t0 = pair[0].to_coordinate().to_f32();
+        let t1 = pair[1].to_coordinate().to_f32();
+        if norm <= t1 {
+            let f0 = pair[0].from_coordinate().to_f32();
+            let f1 = pair[1].from_coordinate().to_f32();
+            return if (t1 - t0).abs() > 1e-6 {
+                f0 + (norm - t0) * (f1 - f0) / (t1 - t0)
+            } else {
+                f0
+            };
+        }
+    }
+    maps[maps.len() - 1].from_coordinate().to_f32()
+}
+
+fn resolve_weight_class(font_ref: &skrifa::FontRef, coords: &[i16]) -> Option<u16> {
+    let axis = font_ref.axes().get_by_tag(Tag::new(b"wght"))?;
+    let raw = *coords.get(axis.index())?;
+    let norm = raw as f32 / 16384.0;
+    let u = unmap_avar(font_ref, axis.index(), norm).clamp(-1.0, 1.0);
+    let user = if u >= 0.0 {
+        axis.default_value() + u * (axis.max_value() - axis.default_value())
+    } else {
+        axis.default_value() + u * (axis.default_value() - axis.min_value())
+    };
+    Some(user.round().clamp(1.0, 1000.0) as u16)
+}
+
+fn pick_instance_name(
+    base_name: &str,
+    weight: Option<u16>,
+    used_names: &mut HashSet<String>,
+) -> Box<str> {
+    let preferred = match weight {
+        Some(w) if (350..=550).contains(&w) && !used_names.contains(base_name) => {
+            base_name.to_string()
+        }
+        Some(w) if (600..=750).contains(&w) && !used_names.contains(&format!("{base_name}-Bold")) => {
+            format!("{base_name}-Bold")
+        }
+        Some(w) => format!("{base_name}-w{w}"),
+        None => format!("{base_name}-Var"),
+    };
+    if used_names.insert(preferred.clone()) {
+        return preferred.into_boxed_str();
+    }
+    for n in 2u32.. {
+        let candidate = format!("{preferred}-{n}");
+        if used_names.insert(candidate.clone()) {
+            return candidate.into_boxed_str();
+        }
+    }
+    unreachable!()
+}
+
+fn sfnt_checksum(data: &[u8]) -> u32 {
+    let mut sum: u32 = 0;
+    for chunk in data.chunks(4) {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum = sum.wrapping_add(u32::from_be_bytes(word));
+    }
+    sum
+}
+
+fn assemble_sfnt(mut tables: Vec<([u8; 4], Vec<u8>)>) -> Box<[u8]> {
+    tables.sort_by_key(|(tag, _)| *tag);
+    let count = tables.len() as u16;
+    let entry_selector = (count as u32).ilog2() as u16;
+    let search_range = (1u16 << entry_selector) * 16;
+    let range_shift = count * 16 - search_range;
+
+    let dir_len = 12 + 16 * tables.len();
+    let total_body: usize = tables.iter().map(|(_, d)| (d.len() + 3) & !3).sum();
+    let mut out = Vec::with_capacity(dir_len + total_body);
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&count.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+
+    let mut offset = dir_len;
+    let mut head_offset = 0usize;
+    for (tag, data) in &tables {
+        if tag == b"head" {
+            head_offset = offset;
+        }
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&sfnt_checksum(data).to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += (data.len() + 3) & !3;
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    }
+    let adjust = 0xB1B0_AFBA_u32.wrapping_sub(sfnt_checksum(&out));
+    out[head_offset + 8..head_offset + 12].copy_from_slice(&adjust.to_be_bytes());
+    out.into_boxed_slice()
+}
+
+pub(crate) fn instantiate_static_ttf(
+    raw: &[u8],
+    face_index: u32,
+    coords: &[i16],
+    used_gids: &[u32],
+    base_name: &str,
+    used_names: &mut HashSet<String>,
+) -> Option<(Box<[u8]>, Box<str>)> {
+    let font_ref = skrifa::FontRef::from_index(raw, face_index).ok()?;
+    if font_ref.glyf().is_err() || font_ref.fvar().is_err() {
+        return None;
+    }
+    let head_raw = font_ref.data_for_tag(Tag::new(b"head"))?.as_bytes();
+    let hhea_raw = font_ref.data_for_tag(Tag::new(b"hhea"))?.as_bytes();
+    let num_glyphs = font_ref.maxp().ok()?.num_glyphs() as usize;
+    if head_raw.len() < 54 || hhea_raw.len() < 36 || num_glyphs == 0 {
+        return None;
+    }
+
+    let location = run_location(coords);
+    let loc_ref = LocationRef::from(&location);
+    let weight_class = resolve_weight_class(&font_ref, coords);
+    let name = pick_instance_name(base_name, weight_class, used_names);
+
+    let mut used_mask = vec![false; num_glyphs];
+    used_mask[0] = true;
+    for &gid in used_gids {
+        if (gid as usize) < num_glyphs {
+            used_mask[gid as usize] = true;
+        }
+    }
+
+    let outlines = font_ref.outline_glyphs();
+    let metrics = font_ref.glyph_metrics(Size::unscaled(), loc_ref);
+    let mut glyf_buf = Vec::new();
+    let mut loca_buf = Vec::with_capacity((num_glyphs + 1) * 4);
+    let mut hmtx_buf = vec![0u8; num_glyphs * 4];
+    let mut max_points: u16 = 0;
+    let mut max_contours: u16 = 0;
+    let mut font_xmin = i16::from_be_bytes([head_raw[36], head_raw[37]]);
+    let mut font_ymin = i16::from_be_bytes([head_raw[38], head_raw[39]]);
+    let mut font_xmax = i16::from_be_bytes([head_raw[40], head_raw[41]]);
+    let mut font_ymax = i16::from_be_bytes([head_raw[42], head_raw[43]]);
+
+    for (gid, &used) in used_mask.iter().enumerate() {
+        loca_buf.extend_from_slice(&(glyf_buf.len() as u32).to_be_bytes());
+        if !used {
+            continue;
+        }
+        let gid_t = GlyphId::new(gid as u32);
+        let adv = metrics
+            .advance_width(gid_t)
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, u16::MAX as f32) as u16;
+        let lsb = metrics
+            .left_side_bearing(gid_t)
+            .unwrap_or(0.0)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        hmtx_buf[gid * 4..gid * 4 + 2].copy_from_slice(&adv.to_be_bytes());
+        hmtx_buf[gid * 4 + 2..gid * 4 + 4].copy_from_slice(&lsb.to_be_bytes());
+
+        if let Some(og) = outlines.get(gid_t) {
+            let mut pen = TtfGlyfPen::default();
+            if og
+                .draw(DrawSettings::unhinted(Size::unscaled(), loc_ref), &mut pen)
+                .is_ok()
+            {
+                if let Some(stats) = pen.encode_into(&mut glyf_buf) {
+                    max_points = max_points.max(stats.points);
+                    max_contours = max_contours.max(stats.contours);
+                    font_xmin = font_xmin.min(stats.xmin);
+                    font_ymin = font_ymin.min(stats.ymin);
+                    font_xmax = font_xmax.max(stats.xmax);
+                    font_ymax = font_ymax.max(stats.ymax);
+                    while glyf_buf.len() % 4 != 0 {
+                        glyf_buf.push(0);
+                    }
+                }
+            }
+        }
+    }
+    loca_buf.extend_from_slice(&(glyf_buf.len() as u32).to_be_bytes());
+    if glyf_buf.is_empty() {
+        glyf_buf.resize(4, 0);
+    }
+
+    let mut head_buf = head_raw.to_vec();
+    head_buf[8..12].fill(0);
+    head_buf[36..38].copy_from_slice(&font_xmin.to_be_bytes());
+    head_buf[38..40].copy_from_slice(&font_ymin.to_be_bytes());
+    head_buf[40..42].copy_from_slice(&font_xmax.to_be_bytes());
+    head_buf[42..44].copy_from_slice(&font_ymax.to_be_bytes());
+    head_buf[50..52].copy_from_slice(&1u16.to_be_bytes());
+
+    let mut hhea_buf = hhea_raw.to_vec();
+    hhea_buf[34..36].copy_from_slice(&(num_glyphs as u16).to_be_bytes());
+
+    let mut maxp_buf = vec![0u8; 32];
+    maxp_buf[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp_buf[4..6].copy_from_slice(&(num_glyphs as u16).to_be_bytes());
+    maxp_buf[6..8].copy_from_slice(&max_points.to_be_bytes());
+    maxp_buf[8..10].copy_from_slice(&max_contours.to_be_bytes());
+    maxp_buf[14..16].copy_from_slice(&2u16.to_be_bytes());
+
+    let mut tables = vec![
+        (*b"glyf", glyf_buf),
+        (*b"head", head_buf),
+        (*b"hhea", hhea_buf),
+        (*b"hmtx", hmtx_buf),
+        (*b"loca", loca_buf),
+        (*b"maxp", maxp_buf),
+    ];
+    if let Some(os2_data) = font_ref.data_for_tag(Tag::new(b"OS/2")) {
+        let mut os2_buf = os2_data.as_bytes().to_vec();
+        if os2_buf.len() >= 6 {
+            if let Some(w) = weight_class {
+                os2_buf[4..6].copy_from_slice(&w.to_be_bytes());
+            }
+        }
+        tables.push((*b"OS/2", os2_buf));
+    }
+
+    Some((assemble_sfnt(tables), name))
 }
 
 fn register_bundled_baseline_fonts(collection: &mut Collection) -> BundledFamilies {
@@ -1611,19 +2006,18 @@ mod tests {
         let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
         assert!(!r.is_null());
 
-        // Canvas background: semi-transparent blue over white -> ~(128, 128, 255)
         let mut card = plain_box(20.0, 20.0, 80.0, 60.0);
-        card.bg_color = 0xffff_0000; // opaque red
+        card.bg_color = 0xffff_0000;
         card.border_radius = 12.0;
         card.border_width = [4.0, 4.0, 4.0, 4.0];
-        card.border_color = [0xff00_ff00; 4]; // opaque green
+        card.border_color = [0xff00_ff00; 4];
 
         let mut overlay = plain_box(40.0, 30.0, 40.0, 40.0);
-        overlay.bg_color = 0x8000_0000; // 50% black
+        overlay.bg_color = 0x8000_0000;
         overlay.opacity = 1.0;
 
         let mut faded = plain_box(110.0, 20.0, 30.0, 30.0);
-        faded.bg_color = 0xff00_0000; // black at opacity 0.5
+        faded.bg_color = 0xff00_0000;
         faded.opacity = 0.5;
 
         let mut invisible = plain_box(110.0, 55.0, 30.0, 25.0);
@@ -1636,34 +2030,27 @@ mod tests {
             plain_opts(160, 100, 0x8000_00ff),
         );
 
-        // Outside all boxes: canvas bg composited over white.
         let bg_px = pixel_at(&rgba, 160, 5, 5);
         assert!((126..=130).contains(&bg_px[0]), "bg r={}", bg_px[0]);
         assert!((126..=130).contains(&bg_px[1]), "bg g={}", bg_px[1]);
         assert_eq!(bg_px[2], 255);
         assert_eq!(bg_px[3], 255);
 
-        // Rounded outer corner (20, 20) clipped away -> stays canvas bg!
         assert_eq!(pixel_at(&rgba, 160, 20, 20), bg_px);
 
-        // Top border center (60, 22) -> opaque green.
         assert_eq!(pixel_at(&rgba, 160, 60, 22), [0, 255, 0, 255]);
 
-        // Inside red card (30, 50), outside overlay -> opaque red.
         assert_eq!(pixel_at(&rgba, 160, 30, 50), [255, 0, 0, 255]);
 
-        // Inside semi-transparent overlay over red card (60, 50) -> ~(128, 0, 0).
         let over_px = pixel_at(&rgba, 160, 60, 50);
         assert!((125..=130).contains(&over_px[0]), "overlay r={}", over_px[0]);
         assert_eq!(over_px[1], 0);
         assert_eq!(over_px[2], 0);
 
-        // Faded black box (opacity 0.5) over canvas ~(128, 128, 255) -> ~(64, 64, 128).
         let fade_px = pixel_at(&rgba, 160, 125, 35);
         assert!((60..=68).contains(&fade_px[0]), "faded r={}", fade_px[0]);
         assert!((124..=132).contains(&fade_px[2]), "faded b={}", fade_px[2]);
 
-        // Opacity 0 box paints nothing -> stays canvas bg.
         assert_eq!(pixel_at(&rgba, 160, 125, 65), bg_px);
 
         unsafe { crate::lp_render_free(r) };
@@ -1712,11 +2099,8 @@ mod tests {
         let (rx0, rx1) = ink_bounds_x(&rgba_right, 200, 10, 50).expect("right ink");
         let (ncx0, ncx1) = ink_bounds_x(&rgba_nowrap_center, 200, 10, 50).expect("nowrap center ink");
 
-        // Left starts at x=10 + border_left=4 + pad_left=20 = 34.
         assert!(lx0 >= 33 && lx0 <= 38, "left inset failed: lx0={lx0}");
-        // Right ends near x=10 + 180 - border_right=2 - pad_right=20 = 168.
         assert!(rx1 >= 162 && rx1 <= 170, "right align failed: rx1={rx1}");
-        // Center sits strictly between left and right, roughly symmetric around ~101.
         let center_mid = (cx0 + cx1) / 2;
         assert!(cx0 > lx0 + 40 && cx1 < rx1 - 40, "center bounds wrong: ({cx0},{cx1}) vs ({lx0},{lx1})..({rx0},{rx1})");
         assert!((96..=106).contains(&center_mid), "center mid={center_mid}");
@@ -1734,10 +2118,10 @@ mod tests {
         let mut box_sides = plain_box(10.0, 10.0, 60.0, 40.0);
         box_sides.border_width = [4.0, 4.0, 4.0, 4.0];
         box_sides.border_color = [
-            0xffff_0000, // top red
-            0xff00_ff00, // right green
-            0xff00_00ff, // bottom blue
-            0xffff_ff00, // left yellow
+            0xffff_0000,
+            0xff00_ff00,
+            0xff00_00ff,
+            0xffff_ff00,
         ];
         let rgba = render_boxes_rgba(r, &[box_sides], plain_opts(80, 60, 0));
         assert_eq!(pixel_at(&rgba, 80, 40, 11), [255, 0, 0, 255]);
@@ -1745,7 +2129,6 @@ mod tests {
         assert_eq!(pixel_at(&rgba, 80, 40, 48), [0, 0, 255, 255]);
         assert_eq!(pixel_at(&rgba, 80, 11, 30), [255, 255, 0, 255]);
 
-        // Box opacity scales text ink darkness.
         let text = "MMMM";
         let span = crate::LpSpan {
             text: text.as_ptr(),
@@ -1768,7 +2151,6 @@ mod tests {
         assert!(solid_min <= 10, "solid_min={solid_min}");
         assert!((118..=138).contains(&half_min), "half_min={half_min}");
 
-        // Non-finite opacity must return RC_INVALID.
         let mut bad = plain_box(0.0, 0.0, 20.0, 20.0);
         bad.opacity = f32::NAN;
         let mut content_h = 0;
@@ -1787,5 +2169,162 @@ mod tests {
         assert_eq!(rc, crate::RC_INVALID);
 
         unsafe { crate::lp_render_free(r) };
+    }
+
+    fn outline_bbox_height(font_ref: &skrifa::FontRef, gid: GlyphId) -> f32 {
+        struct BoundsPen {
+            min_y: f32,
+            max_y: f32,
+        }
+        impl BoundsPen {
+            fn point(&mut self, y: f32) {
+                self.min_y = self.min_y.min(y);
+                self.max_y = self.max_y.max(y);
+            }
+        }
+        impl skrifa::outline::OutlinePen for BoundsPen {
+            fn move_to(&mut self, _x: f32, y: f32) {
+                self.point(y);
+            }
+            fn line_to(&mut self, _x: f32, y: f32) {
+                self.point(y);
+            }
+            fn quad_to(&mut self, _cx0: f32, cy0: f32, _x: f32, y: f32) {
+                self.point(cy0);
+                self.point(y);
+            }
+            fn curve_to(&mut self, _cx0: f32, cy0: f32, _cx1: f32, cy1: f32, _x: f32, y: f32) {
+                self.point(cy0);
+                self.point(cy1);
+                self.point(y);
+            }
+            fn close(&mut self) {}
+        }
+
+        let mut pen = BoundsPen {
+            min_y: f32::INFINITY,
+            max_y: f32::NEG_INFINITY,
+        };
+        let og = font_ref.outline_glyphs().get(gid).expect("glyph outline");
+        og.draw(
+            skrifa::outline::DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut pen,
+        )
+        .expect("draw outline");
+        pen.max_y - pen.min_y
+    }
+
+    #[test]
+    fn layout_exports_distinct_static_ttf_instances_for_regular_and_bold_cjk() {
+        use skrifa::raw::TableProvider;
+
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let text = "一永国龘";
+        let reg_span = crate::LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags: 0,
+            color: 0,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+        let bold_span = crate::LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags: crate::SPAN_BOLD,
+            color: 0,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+        let blocks = [
+            crate::LpBlock {
+                spans: &reg_span,
+                spans_len: 1,
+                marker: b"".as_ptr(),
+                marker_len: 0,
+                kind: 0,
+                level: 0,
+                list_depth: 0,
+                quote_depth: 0,
+                flags: 0,
+            },
+            crate::LpBlock {
+                spans: &bold_span,
+                spans_len: 1,
+                marker: b"".as_ptr(),
+                marker_len: 0,
+                kind: crate::BLOCK_HEADING,
+                level: 1,
+                list_depth: 0,
+                quote_depth: 0,
+                flags: 0,
+            },
+        ];
+        let mut layout = std::mem::MaybeUninit::<crate::LpLayout>::uninit();
+        let handle = unsafe {
+            crate::lp_layout_new(
+                r,
+                blocks.as_ptr(),
+                blocks.len(),
+                600.0,
+                16.0,
+                layout.as_mut_ptr(),
+            )
+        };
+        assert!(!handle.is_null());
+        let layout = unsafe { layout.assume_init() };
+        let fonts = unsafe { std::slice::from_raw_parts(layout.fonts, layout.fonts_len) };
+        let runs = unsafe { std::slice::from_raw_parts(layout.runs, layout.runs_len) };
+        let clusters = unsafe { std::slice::from_raw_parts(layout.clusters, layout.clusters_len) };
+        let glyphs = unsafe { std::slice::from_raw_parts(layout.glyphs, layout.glyphs_len) };
+
+        let cjk_fonts: Vec<(usize, &str)> = fonts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let name = std::str::from_utf8(unsafe {
+                    std::slice::from_raw_parts(f.name, f.name_len)
+                })
+                .ok()?;
+                name.starts_with("NotoSansSC").then_some((i, name))
+            })
+            .collect();
+        assert!(
+            cjk_fonts.len() >= 2,
+            "expected >= 2 distinct NotoSansSC LpFont entries, got {cjk_fonts:?}"
+        );
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0].font, runs[1].font);
+        assert_eq!(clusters[0].font, runs[0].font);
+        assert_eq!(clusters[text.chars().count()].font, runs[1].font);
+
+        let reg_font = &fonts[runs[0].font as usize];
+        let bold_font = &fonts[runs[1].font as usize];
+        let reg_bytes = unsafe { std::slice::from_raw_parts(reg_font.data, reg_font.data_len) };
+        let bold_bytes = unsafe { std::slice::from_raw_parts(bold_font.data, bold_font.data_len) };
+
+        let reg_ref = skrifa::FontRef::new(reg_bytes).expect("parse regular static TTF");
+        let bold_ref = skrifa::FontRef::new(bold_bytes).expect("parse bold static TTF");
+        assert!(reg_ref.fvar().is_err(), "regular exported TTF must omit fvar");
+        assert!(bold_ref.fvar().is_err(), "bold exported TTF must omit fvar");
+
+        let yi_gid = GlyphId::new(glyphs[runs[0].glyphs as usize].id);
+        let reg_h = outline_bbox_height(&reg_ref, yi_gid);
+        let bold_h = outline_bbox_height(&bold_ref, yi_gid);
+        assert!(
+            reg_h > 60.0,
+            "regular U+4E00 stroke height should exceed 60 units (not Thin 33), got {reg_h}"
+        );
+        assert!(
+            bold_h > reg_h * 1.2,
+            "bold U+4E00 stroke height ({bold_h}) should exceed 120% of regular ({reg_h})"
+        );
+
+        unsafe {
+            crate::lp_layout_free(handle);
+            crate::lp_render_free(r);
+        }
     }
 }

@@ -2,6 +2,7 @@ const std = @import("std");
 
 const js = @import("../browser/js/js.zig");
 const Frame = @import("../browser/Frame.zig");
+const pdf = @import("../browser/pdf.zig");
 const screenshot = @import("../browser/screenshot.zig");
 const testing = @import("../testing.zig");
 const visual_style_test = @import("visual_style_test.zig");
@@ -147,7 +148,6 @@ test "zenith.visual_regression: CJK simplified, traditional, rare glyphs and bol
         bold_total += bold.ink_mass;
     }
     try testing.expect(bold_total * 100 > reg_total * 115);
-    // 48-stroke rare glyph 龘 must carry strictly denser ink than 7-stroke 体, ruling out identical .notdef tofu boxes.
     try testing.expect(reg_masses[4] > reg_masses[1]);
 
     const mixed_latin = measureDarkInk(img, 20, 156, 110, 204);
@@ -266,7 +266,6 @@ test "zenith.visual_regression: stacked stylesheet modals centered by transform,
     browser.setViewportOverride(.{ .width = 800, .height = 600, .scale = 1 });
     defer browser.setViewportOverride(null);
 
-    // DOM order is intentionally reversed against z-index so any stacking sort regression fails loudly.
     _ = try visual_style_test.setupDoc(frame,
         \\* { box-sizing: border-box; }
         \\body { margin: 0; background: #ffffff; }
@@ -373,4 +372,27 @@ test "zenith.visual_regression: reader mode renders CJK simplified, traditional,
         try testing.expect(measureDarkInk(img, 0, third, img.width, third * 2).dark_pixels >= 80);
         try testing.expect(measureDarkInk(img, 0, third * 2, img.width, img.height).dark_pixels >= 80);
     }
+}
+
+test "zenith.visual_regression: PDF embeds distinct regular and bold CJK font subsets" {
+    var arena = std.heap.ArenaAllocator.init(std_testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    _ = try visual_style_test.setupDoc(frame, "", "<h1>一永国</h1><p>一永国</p>");
+
+    var aw: std.Io.Writer.Allocating = .init(aa);
+    try pdf.print(aa, .{ .root = frame.document.asNode() }, .{}, &aw.writer, frame);
+    const out = aw.written();
+
+    try testing.expectEqual("%PDF-1.4\n", out[0..9]);
+    try testing.expectEqual("%%EOF\n", out[out.len - 6 ..]);
+    try std_testing.expect(std.mem.find(u8, out, "/BaseFont /LPSUBS+NotoSansSC ") != null);
+    try std_testing.expect(std.mem.find(u8, out, "/BaseFont /LPSUBS+NotoSansSC-Bold ") != null);
+    try std_testing.expectEqual(@as(usize, 2), std.mem.count(u8, out, "/FontFile2"));
+    try std_testing.expectEqual(@as(usize, 2), std.mem.count(u8, out, "/Subtype /Type0"));
+    try std_testing.expectEqual(@as(usize, 2), std.mem.count(u8, out, "/ToUnicode"));
+    try testing.expect(out.len < 60_000);
 }

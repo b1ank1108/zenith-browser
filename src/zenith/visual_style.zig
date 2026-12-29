@@ -127,16 +127,6 @@ fn scaleAlphaByte(a: u8, factor: f32) u8 {
     return @intFromFloat(std.math.clamp(scaled, 0.0, 255.0));
 }
 
-fn scaleRgbWithAlpha(rgb: u32, factor: f32) u32 {
-    const base_a: u8 = blk: {
-        const a: u8 = @intCast((rgb >> 24) & 0xff);
-        break :blk if (a == 0) 0xff else a;
-    };
-    const eff_a = scaleAlphaByte(base_a, factor);
-    if (eff_a == 0) return 0;
-    return (@as(u32, eff_a) << 24) | (rgb & 0x00ff_ffff);
-}
-
 fn finiteNonNeg(value: f64) f32 {
     const v: f32 = @floatCast(value);
     if (!std.math.isFinite(v) or v <= 0) return 0;
@@ -364,8 +354,17 @@ pub fn resolveSpanStyle(
     if (!(rel_op > 0.0)) {
         flags |= span_hidden;
     } else if (in_link and !inherited.link_color_overridden) {
-        flags |= span_has_color;
-        span_color = if (rel_op < 1.0) scaleRgbWithAlpha(link_color, rel_op) else link_color;
+        const base_a: u8 = blk: {
+            const a: u8 = @intCast((link_color >> 24) & 0xff);
+            break :blk if (a == 0) 0xff else a;
+        };
+        const eff_a = scaleAlphaByte(base_a, rel_op);
+        if (eff_a == 0) {
+            flags |= span_hidden;
+        } else {
+            flags |= span_has_color;
+            span_color = if (rel_op < 1.0) (@as(u32, eff_a) << 24) | (link_color & 0x00ff_ffff) else link_color;
+        }
     } else if (inherited.has_author_color) {
         const eff_a = scaleAlphaByte(inherited.color.a, rel_op);
         if (eff_a == 0) {
@@ -632,9 +631,6 @@ fn compareKeys(a: PaintKey, b: PaintKey) std.math.Order {
         return std.math.order(a.dom_index, b.dom_index);
     }
 }
-
-// ---------------------------------------------------------------------------
-// CSS value parsers
 
 fn isInitialKeyword(trimmed: []const u8) bool {
     return std.ascii.eqlIgnoreCase(trimmed, "initial") or
