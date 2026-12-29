@@ -2147,10 +2147,9 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
     return x;
 }
 
-/// An inline style's transform: translateX
+/// An element's layout-folded X translation from `translate`/`transform`.
 pub fn translateX(self: *Element, frame: *Frame) f64 {
-    const style = self.inlineStyle(frame) orelse return 0;
-    return CSS.parseTranslateX(style.asCSSStyleDeclaration().getKnownPropertyValue(.transform, frame));
+    return lp.zenith.transform_rect.layoutTranslate(self, frame).x; // zenith-hook: transform_rect
 }
 
 /// How far a parent's children sit from its left edge, one after the other:

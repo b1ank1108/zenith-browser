@@ -258,6 +258,7 @@ has: HasKeys = .{},
 // A rule declares a z-index other than auto. Without one, zIndex skips the
 // geometry memo for boxes without an inline style.
 z_index_rules: bool = false,
+translate_rules: bool = false, // zenith-hook: transform_rect
 
 focus_reach: ?ClassReach = null,
 focus_sizing: Compounds = .{},
@@ -3348,6 +3349,9 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
     self.origin_memo = null;
     if (moves_box) {
         self.origin_bumps += 1;
+        if (reach.count() == 0) { // zenith-hook: transform_rect
+            self.hit_bands.complete = false;
+        }
     }
     var it = reach.iterator();
     while (it.next()) |memo| {
@@ -4139,6 +4143,7 @@ fn rebuild(self: *StyleManager) !void {
     self.hover = .{};
     self.class_reach = .empty;
     self.z_index_rules = false;
+    self.translate_rules = false; // zenith-hook: transform_rect
     self.class_subjects = .empty;
     self.class_attribute = null;
     self.class_attribute_selectors = .empty;
@@ -6865,6 +6870,18 @@ pub fn setLastHit(self: *StyleManager, point: HitPoint, element: ?*Element) void
 /// reads it.
 pub fn hitInputWritten(self: *StyleManager) void {
     self.hit_bands.last = null;
+    if (self.translate_rules) self.invalidateTranslate(); // zenith-hook: transform_rect
+}
+
+pub fn hasTranslateRules(self: *StyleManager) bool { // zenith-hook: transform_rect
+    self.rebuildIfDirty() catch return false;
+    return self.translate_rules;
+}
+
+fn invalidateTranslate(self: *StyleManager) void { // zenith-hook: transform_rect
+    self.origin_memo = null;
+    self.origin_bumps += 1;
+    self.hit_bands.complete = false;
 }
 
 /// Only after hasHitBands returned true
@@ -7645,6 +7662,10 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
         return false;
     }
     try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree, self.current_sheet);
+    if (lp.zenith.transform_rect.blockHasTranslate(&entry._block)) { // zenith-hook: transform_rect
+        self.translate_rules = true;
+        self.invalidateTranslate();
+    }
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
 

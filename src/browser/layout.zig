@@ -1275,6 +1275,7 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
     var top: f64 = 0;
     var el = self;
     while (true) {
+        top += lp.zenith.transform_rect.layoutTranslate(el, owner).y; // zenith-hook: transform_rect
         if (Anchor.vertical(el, owner)) |anchor| {
             top += anchor.offset;
             el = anchor.base orelse return top;
@@ -1289,12 +1290,13 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
 /// The box's top, given its flat-tree parent and the parent's top (for walks
 /// that already have them).
 pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
+    const ty = lp.zenith.transform_rect.layoutTranslate(self, owner).y; // zenith-hook: transform_rect
     if (Anchor.vertical(self, owner)) |anchor| {
-        const base = anchor.base orelse return anchor.offset;
-        return boxTop(base, owner) + anchor.offset;
+        const base = anchor.base orelse return ty + anchor.offset;
+        return boxTop(base, owner) + ty + anchor.offset;
     }
-    const p = parent orelse return 0;
-    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner);
+    const p = parent orelse return ty;
+    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner) + ty;
 }
 
 /// boxTopFrom, for a walk that already read the box's position: one in the
@@ -1302,8 +1304,9 @@ pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Fr
 pub fn boxTopAt(self: *Element, position: StyleManager.Position, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
     switch (position) {
         .static, .sticky => {
-            const p = parent orelse return 0;
-            return parent_top + boxOffset(self, p, owner);
+            const ty = lp.zenith.transform_rect.layoutTranslate(self, owner).y; // zenith-hook: transform_rect
+            const p = parent orelse return ty;
+            return parent_top + boxOffset(self, p, owner) + ty;
         },
         .relative, .absolute, .fixed => return boxTopFrom(self, parent, parent_top, owner),
     }
@@ -1417,8 +1420,9 @@ fn positionedReach(self: *Element, owner: *Frame) Origin {
         const horizontal = Anchor.horizontal(el, owner);
         if (vertical != null and horizontal != null and vertical.?.base != null and vertical.?.base == horizontal.?.base) {
             const block = vertical.?.base.?;
-            const left = el.translateX(owner) + horizontal.?.offset;
-            const top = vertical.?.offset;
+            const tr = lp.zenith.transform_rect.layoutTranslate(el, owner); // zenith-hook: transform_rect
+            const left = tr.x + horizontal.?.offset;
+            const top = tr.y + vertical.?.offset;
             const far_x = left + boxWidth(el, owner);
             const far_y = top + boxHeight(el, owner);
             if (block == self) {
@@ -1569,8 +1573,9 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
             const horizontal = Anchor.horizontal(el, owner);
             if (vertical != null and horizontal != null) {
                 // Both against its containing block
+                const tr = lp.zenith.transform_rect.layoutTranslate(el, frame); // zenith-hook: transform_rect
                 return .{
-                    .delta = .{ .x = el.translateX(frame) + horizontal.?.offset, .y = vertical.?.offset },
+                    .delta = .{ .x = tr.x + horizontal.?.offset, .y = tr.y + vertical.?.offset },
                     .up = vertical.?.base,
                 };
             }
@@ -1579,7 +1584,9 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
             }
         },
     }
-    delta.x += el.translateX(frame) + marginOn(el, .left, owner);
+    const tr = lp.zenith.transform_rect.layoutTranslate(el, frame); // zenith-hook: transform_rect
+    delta.x += tr.x + marginOn(el, .left, owner);
+    delta.y += tr.y;
 
     const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = delta, .up = null };
     delta.y += boxOffset(el, parent, owner);
@@ -1641,10 +1648,17 @@ pub const Anchor = struct {
         else
             containingSize(base, axis, owner) - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
         if (axis == .vertical) {
-            // Its margin box is what the inset places. An auto margin is 0:
-            // it doesn't centre between both insets.
+            // Its margin box is what the inset places
             const top, const bottom = blockMargins(el, owner);
-            offset += if (start == null) -bottom else top;
+            const autos = if (start != null and end != null) style_manager.autoBlockMargins(el) else StyleManager.AutoBlockMargins{}; // zenith-hook: transform_rect
+            if (start == null) {
+                offset -= bottom;
+            } else if (autos.top) {
+                const free = containingSize(base, axis, owner) - offset - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
+                offset += if (autos.bottom) @max(0, free) / 2 else @max(0, free - bottom);
+            } else {
+                offset += top;
+            }
         } else {
             // Its margin box is what the inset places
             if (start == null) {
@@ -1720,7 +1734,7 @@ pub fn placedInsets(el: *Element, comptime axis: Axis, owner: *Frame) [2]f64 {
     const style_manager = &owner._style_manager;
     const base = style_manager.containingBlock(el);
     var start = switch (axis) {
-        .vertical => boxTop(el, owner) - if (base) |b| boxTop(b, owner) else 0,
+        .vertical => boxTop(el, owner) - lp.zenith.transform_rect.layoutTranslate(el, owner).y - if (base) |b| boxTop(b, owner) else 0, // zenith-hook: transform_rect
         .horizontal => el.horizontalPositionIn(base, owner) - el.translateX(owner),
     };
     if (style_manager.position(el) == .fixed) {
