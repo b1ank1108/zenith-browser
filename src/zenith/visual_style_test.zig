@@ -90,7 +90,7 @@ pub fn decodeRgbaPng(arena: Allocator, png_bytes: []const u8) !DecodedPng {
     return .{ .width = width, .height = height, .rgba = rgba };
 }
 
-fn setupDoc(frame: *Frame, css: []const u8, body_html: []const u8) !*Element {
+pub fn setupDoc(frame: *Frame, css: []const u8, body_html: []const u8) !*Element {
     const doc = frame.document;
     const root = (try doc.createElement("html", null, frame)).asNode();
     _ = try doc.asNode().appendChild(root, frame);
@@ -125,7 +125,7 @@ fn renderDocPng(arena: Allocator, frame: *Frame, css: []const u8, body_html: []c
     return decodeRgbaPng(arena, aw.written());
 }
 
-fn expectChannelNear(expected: u8, actual: u8, tol: u8) !void {
+pub fn expectChannelNear(expected: u8, actual: u8, tol: u8) !void {
     const diff = if (expected >= actual) expected - actual else actual - expected;
     if (diff > tol) {
         std.debug.print("channel mismatch: expected {d} (+/-{d}), got {d}\n", .{ expected, tol, actual });

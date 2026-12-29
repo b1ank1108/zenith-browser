@@ -32,6 +32,7 @@ pub const snapshot = @import("snapshot.zig");
 pub const snapshot_test = @import("snapshot_test.zig");
 pub const visual_style = @import("visual_style.zig");
 pub const visual_style_test = @import("visual_style_test.zig");
+pub const visual_regression_test = @import("visual_regression_test.zig");
 pub const agent_script = @import("agent_script.zig");
 pub const agent_script_test = @import("agent_script_test.zig");
 pub const agent_exec = @import("agent_exec.zig");

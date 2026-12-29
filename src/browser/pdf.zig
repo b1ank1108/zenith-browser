@@ -1226,20 +1226,20 @@ test "browser.pdf: --render-font faces" {
     }
 }
 
-test "browser.pdf: missing glyphs keep their text" {
+test "browser.pdf: missing glyphs keep their text" { // zenith-hook: fonts
     defer testing.test_session.closeAllPages();
     const frame = try testing.createFrame();
     const doc = frame.window._document;
     const div = try doc.createElement("div", null, frame);
-    // DejaVu has no CJK: both are glyph 0 and, through ToUnicode alone,
-    // would extract as whichever came first.
-    try Frame.parse.htmlAsChildren(frame, div.asNode(), "<p>A 日本</p>");
+    // Bundled DejaVu and NotoSansSC have no Hangul: both are glyph 0 and,
+    // through ToUnicode alone, would extract as whichever came first.
+    try Frame.parse.htmlAsChildren(frame, div.asNode(), "<p>A 한글</p>");
 
     var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     try print(testing.arena_allocator, .{ .root = div.asNode() }, .{}, &aw.writer, frame);
     const all = try std.mem.concat(testing.arena_allocator, u8, &.{ aw.written(), try testContent(aw.written()) });
-    try testing.expectEqual(1, std.mem.count(u8, all, "/ActualText <FEFF65E5672C>"));
-    try testing.expectEqual(null, std.mem.find(u8, all, "<0000> <65E5>"));
+    try testing.expectEqual(1, std.mem.count(u8, all, "/ActualText <FEFFD55CAE00>"));
+    try testing.expectEqual(null, std.mem.find(u8, all, "<0000> <D55C>"));
 }
 
 /// Every deflated stream in `pdf`, inflated and concatenated.

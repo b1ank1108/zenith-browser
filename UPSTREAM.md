@@ -8,14 +8,15 @@
 - V8 预编译包：`v0.6.7` / `15.5.35.13`
 
 ## 90/10 隔离原则
-- 所有 Zenith 专属逻辑均集中在 `src/zenith/` 独立目录中开发与维护（共 49 个 Zig 模块 + `PROTOCOL.md`）：
+- 所有 Zenith 专属逻辑均集中在 `src/zenith/` 独立目录中开发与维护（共 53 个 Zig 模块 + `PROTOCOL.md`）：
   - `src/zenith/zenith.zig`：模块总导出与 `refAllDecls` 测试入口
   - `src/zenith/cli.zig`：`zenith-rpc`、`agent-exec` 与 23 个原子常驻子命令入口截获、共享 `CommonOptions`（含 `--timezone`）与 `--fingerprint-seed`/`--input-mode` 解析校验、帮助文本、`--check` 自检及 `RpcServer`/`agent_exec.run`/`agent_cli.run` 分发
   - `src/zenith/identity.zig`：浏览器身份单一来源，按 Context 解析后的 `User-Agent` 与 `mobile` 推导平台族、Chrome 主/完整版本、GREASE 品牌顺序、`Sec-Ch-Ua*` 请求头、Chrome 导航 `Accept`、`navigator.*`、`navigator.userAgentData`（含 `getHighEntropyValues`）、`window.chrome`、桌面端内置 PDF `plugins`/`mimeTypes` 与可打印 ASCII UA 校验
   - `src/zenith/identity_hooks.zig`：`Navigator`、`NavigatorUAData`（含 `hints` 过滤）、完整原生函数 `Window.chrome`、桌面端内置 PDF `PluginArray`/`Plugin`/`MimeTypeArray`/`MimeType`，以及 `NetworkInformation`/`BatteryManager`/`MediaDevices`/`MediaDeviceInfo`/`SpeechSynthesis`/`SpeechSynthesisVoice` 身份挂载点统一实现与 0 泄漏 JS 行为单测
   - `src/zenith/fingerprint.zig`：确定性指纹 Profile 引擎，按 `(seed, identity.Profile)` 派生硬件并发/内存/触控点、OS 对应 ANGLE GPU 参数表与 WebGL 1/2 扩展表、桌面任务栏/工具栏窗口几何、非无痕大配额存储、Canvas/WebGL/Audio 确定性种子及软件 WebGL 顶点缓冲与常量/插值 `gl_FragColor` 光栅化渲染器
   - `src/zenith/fingerprint_test.zig`：确定性指纹 Profile、`Screen`/`Window`/`Navigator`/`WorkerNavigator`/隐藏 `globalPrivacyControl`/`window.chrome`/`performance.memory`/`Permissions`/`StorageManager`/计算样式枚举/WebGL 1&2（含顶点缓冲与常量 `gl_FragColor`）/WebAudio `AnalyserNode`&`BiquadFilterNode`/CSS `MediaQuery`/Canvas 2D 种子与 60Hz `requestAnimationFrame` 全链路 0 泄漏集成单测
-  - `src/zenith/transform_rect.zig`：W3C CSS Transforms Level 1/2 2D/3D 四角投影 DOMRect 包围盒引擎（支持 `translate`/`scale`/`rotate`/`skew`/`matrix`/`matrix3d`/`perspective`、独立 `translate`/`rotate`/`scale` 属性、`transform-origin`/`perspective-origin`、`preserve-3d` 展平、祖先级联、`Range` 文本块及 0 泄漏单测）
+  - `src/zenith/transform_rect.zig`：W3C CSS Transforms Level 1/2 2D/3D 四角投影 DOMRect 包围盒引擎与布局双向百分比平移提取器（支持内联与样式表规则的 `translate`/`scale`/`rotate`/`skew`/`matrix`/`matrix3d`/`perspective`、独立 `translate`/`rotate`/`scale` 属性、`transform-origin`/`perspective-origin`、`preserve-3d` 展平、祖先级联、`Range` 文本块及双向平移剥离防双算）
+  - `src/zenith/transform_rect_test.zig`：CSS Transforms 2D/3D 包围盒、独立 `translate`/`rotate` 属性、样式表级联与动态失效、`translate: -50% -50%`、`transform: translate(-50%, -50%)` 与 `inset: 0; margin: auto` 居中及 `getBoundingClientRect()` 无双算 0 泄漏单测
   - `src/zenith/webrtc.zig`：W3C WebRTC 1.0 + RFC 8829 + RFC 6762 零真实 UDP/IP 泄露 mDNS-only WebAPI（`RTCPeerConnection`/`webkitRTCPeerConnection`/`RTCDataChannel`/`RTCSessionDescription`/`RTCIceCandidate`/`RTCPeerConnectionIceEvent`，确定性会话 `<uuid>.local` mDNS 候选、Chrome 对齐 SDP 能力与 0 泄漏单测）
   - `src/zenith/human_input.zig`：分级拟人输入引擎（`Mode = auto|fast|human`、本地/私网与 `crawl`/`verify` 自动走 `fast`、公网交互或 `human` 走每标签光标记忆 + Bézier 最小加加速度轨迹 + 目标包围盒内微抖动 + 自然击键节奏与预算压缩、屏幕坐标偏移辅助及 0 泄漏单测）
   - `src/zenith/timezone.zig`：进程级原生 ICU 时区隔离管理器（`ProcessTimezone` 互斥锁保护、`--timezone` 预绑定与运行时单次绑定、活跃宿主默认 Context 冲突拦截、未知 IANA 拒绝及 `Isolate.timeZoneChanged(.skip)` 同步）
@@ -41,6 +42,9 @@
   - `src/zenith/snapshot_locator.zig`：目标定位器解析与校验（`@N`/`loc=id`/`loc=role`/`loc=css`/`loc=href`/`xpath=`/CSS）、`transient`/`permanent` 错误分层、空白/角色/标签一致性判定与 UTF-8 安全 JSON 写入
   - `src/zenith/snapshot.zig`：跨 `iframe` 紧凑语义树压缩、单行线性化、`@N` 全局唯一句柄、稳定定位器唯一性校验（含同名隐藏副本降级抑制）与目标解析
   - `src/zenith/snapshot_test.zig`：快照压缩、跨 `iframe` 句柄、唯一性自检与目标解析 0 泄漏单测
+  - `src/zenith/visual_style.zig`：CSS 视觉样式提取与层叠排序引擎（CSS Backgrounds §2.11.2 `html`/`body` 画布背景传播、`color`/`opacity`/`text-align`/`font-weight`/`font-style`/`text-decoration` 继承、盒模型背景色/实线边框/圆角/内边距解析及严格可传递整数元组 `PaintKey` CSS 2.1 Appendix E `z-index` 层叠排序）
+  - `src/zenith/visual_style_test.zig`：画布背景传播、背景/边框/圆角/透明度、文字颜色/内边距/对齐、`z-index` 与 `opacity` 层叠上下文隔离及 RGBA PNG 解码断言 0 泄漏单测
+  - `src/zenith/visual_regression_test.zig`：离线完整中文页面视觉回归端到端单测（覆盖简/繁/生僻字常规与粗体墨量、画布背景、圆角卡片、内边距与对齐、破损 `<img>` 占位与 `alt` 裁切、三类居中弹窗 `z-index` 叠层与 `getBoundingClientRect()` 几何精度及 `reader` 模式中文渲染 0 泄漏验证）
   - `src/zenith/agent_script.zig`：Agent 批脚本参数校验、独立 V8 上下文 JS SDK（55 个 `page.*` API + `console.*` 采集）与 `ScriptExecOutcome` 精简/全量（`include_trace`）JSON 序列化（含 `page_console`/`mutating_blocked`/`dialogs`/`downloads`/`warnings`）
   - `src/zenith/agent_script_test.zig`：Agent 批脚本、预算上限与 9 组通用 `page.*` 浏览器操作及状态持久化 0 泄漏端到端单测
   - `src/zenith/agent_exec.zig`：`agent-exec` CLI 子命令实现（默认 `--load-mode full` 与精简输出、`--full-output`/`--no-snapshot`/`--viewport`/`--accept-language`/`--header`/`--scope-host`/`--ignore-cert-errors`/`--timezone`/`--fingerprint-seed`/`--input-mode`、stdin heredoc / `-e` / `-f`、命名常驻会话 `--session` 与复接冲突告警、`--list-sessions`/`--close-session`/`--state-file`、`--unix-socket` 与独立进程模式，并向 `agent_cli.zig` 导出共享会话/RPC 辅助函数）
@@ -65,7 +69,7 @@
   - 上游改动面统计：`python3 -I scripts/browser-upstream-surface.py`
   - 上游同步演练/合入：`scripts/browser-upstream-sync.sh --dry-run <upstream-ref>` / `scripts/browser-upstream-sync.sh --apply <upstream-ref>`
 
-## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位全量登记，共 97 个上游文件、431 处标注）
+## 上游挂载点清单（M1 + M2 + M3 + 精修 + W3C 加固 + 出网不变量加固 + 身份一致性 + 吞吐优化 + CDP 可选护栏与对话框兼容 + 原生 TLS/H2/HTTP 头序伪装 + 真软件 Canvas 2D 与共享字形度量 + 确定性指纹 Profile 与 WebAPI 表面全对齐 + 分级拟人输入 + CDP 身份隐匿与侧信道阻断 + P0 通用字体/Transform/WebRTC/破图占位 + 中文视觉截图与高频 CSS 布局修复全量登记，共 100 个上游文件、652 处标注）
 
 | 文件 | 钩子模块 | 行号 | 说明 |
 | --- | --- | --- | --- |
@@ -83,6 +87,7 @@
 | `src/Watchdog.zig` | `context_pool` | L50, L146 | `Watchdog.Entry` 新增可选 `timeout_ms: ?u32 = null` 并在 `scan` 中按单行 `entry.timeout_ms orelse timeout_ms` 覆盖全局超时；跨线程读写与 `WatchdogScope` 收拢至 `lp.zenith.runner_hooks` |
 | `src/browser/Page.zig` | `fingerprint` | L157 | `getViewport` 单行调用 `lp.zenith.fingerprint.applyToViewport` 透传 `mobile` 与 `color_gamut_p3` 供媒体查询使用 |
 | `src/browser/Session.zig` | `csp`, `fingerprint`, `human_input`, `init_scripts`, `sink_observer`, `synthetic_events` | L131, L132, L133, L134, L135, L136, L444 | 新增 `csp_enforce`、`sink_observer`、`load_mode`、`zenith_init_scripts`、`zenith_fingerprint` 与 `zenith_input_mode`（默认 `.auto`），`createPage` 单行委托 `lp.zenith.frame_hooks.runInitScripts` |
+| `src/browser/StyleManager.zig` | `transform_rect`, `visual_style` | L261, L3352, L4146, L5275, L6887, L6890, L6895, L7679 | 新增 `translate_rules` 标记与失效路径支持样式表 `translate`/`transform` 规则布局失效，并暴露 `paddingSides` 供 `visual_style` 提取四边内边距 |
 | `src/browser/Viewport.zig` | `fingerprint` | L28, L29 | 增补 `mobile` 与 `color_gamut_p3` 供 CSS MediaQuery 判断 `hover`/`pointer`/`color-gamut` |
 | `src/browser/Runner.zig` | `context_pool`, `fingerprint` | L60, L257, L336, L375, L391, L936 | `WaitCondition` 新增单行 `zenith_wait` 字段并在 `_tick` 经 `lp.zenith.runner_hooks.isMet` 委托 `ActionWait`/`SpaWait` 判定及 3 处 `terminatePending()` 早退检查；同步 `Runner` rAF 单测等待时长以匹配 60Hz（16ms）节拍 |
 | `src/browser/css/MediaQuery.zig` | `fingerprint` | L315, L466, L891, L929 | 补齐 MQ4/MQ5 缺失特征（`hover`/`any-hover`/`pointer`/`any-pointer`/`color`/`monochrome`/`color-gamut`/`display-mode`/`dynamic-range`/`forced-colors`/`inverted-colors`/`resolution`/`aspect-ratio`/`device-aspect-ratio`/`scripting`/`update`/`overflow-block`/`overflow-inline`/`prefers-reduced-transparency`）、修正 `device-width`/`device-height` 读屏尺寸并同步相关单测 |
@@ -98,7 +103,7 @@
 | `src/browser/frame/resource_load.zig` | `synthetic_events` | L49 | `verify` 模式下片段解析 `<img>` 单行委托 `lp.zenith.frame_hooks.handleVerifyFragmentImage` |
 | `src/browser/frame/user_input.zig` | `area_click`, `human_input` | L243–L1888 (42 处) | 补齐 HTML `<area href>` 原生点击激活路径；全路径鼠标/指针/滚轮/拖拽事件填充真实 `screenX/Y`、`movementX/Y` 与按压 `pressure=0.5`，并在 `PointerButtons` 维护每标签光标记忆 |
 | `src/browser/webapi/DedicatedWorkerGlobalScope.zig` | `fingerprint` | L90 | 将 Worker 侧 `requestAnimationFrame` 节拍从 5ms 调整为 16ms（~60Hz） |
-| `src/browser/webapi/Element.zig` | `fingerprint` | L1735, L1889 | `getElementAxis` 接入标准 16×16 破损 `<img>` 占位尺寸；`boundingClientRectValuesForVisible` 单行委托 `lp.zenith.transform_rect.boundingRect` |
+| `src/browser/webapi/Element.zig` | `fingerprint`, `transform_rect` | L1735, L1889, L2152 | `getElementAxis` 接入标准 16×16 破损 `<img>` 占位尺寸；`boundingClientRectValuesForVisible` 单行委托 `lp.zenith.transform_rect.boundingRect`；`translateX` 委托 `lp.zenith.transform_rect.layoutTranslate` 统一内联与样式表平移 |
 | `src/browser/webapi/Event.zig` | `fingerprint` | L122, L304 | 新增 `.rtc_peer_connection_ice_event` 事件变体以支持 `RTCPeerConnectionIceEvent` |
 | `src/browser/webapi/EventTarget.zig` | `fingerprint` | L97–L531 (24 处) | 新增 `.battery_manager`/`.media_devices`/`.network_information`/`.speech_synthesis`/`.rtc_data_channel`/`.rtc_peer_connection` 六个 `EventTarget` 子类分发项 |
 | `src/browser/webapi/element/html/Image.zig` | `fingerprint`, `synthetic_events` | L59–L777 (15 处) | `verify` 模式下 `<img>` 动态 `src` 赋值单行委托 `lp.zenith.frame_hooks.handleVerifyImage`；按 HTML/Blink 规范实现已连接可见破损 `<img>` 的 `16×16` 占位盒（保持 `naturalWidth=0`/`complete=true`）与布局失效同步及单测 |
@@ -128,7 +133,9 @@
 | `src/server/cdp/domains/lp.zig` | `cdp_stealth` | L889 | `cdp.lp: getPageStatus` 显式置空 `zenith_identity` 以继续测试 WebGL 关闭时的诊断计数路径 |
 | `src/server/cdp/domains/log.zig` | `identity` | L365 | 同步 `Log.entryAdded` 单测改用时区/非打印字符拒绝用例 |
 | `src/browser/PageGroup.zig` | `canvas2d` | L194, L336 | 挂载 `_zenith_canvases` 追踪列表并在 `deinit` 统一调用 `lp.zenith.canvas_ffi.destroyAll` 释放 Rust `Canvas2D` 句柄 |
-| `src/browser/layout.zig` | `fonts` | L1248, L2827, L2875, L2898 | `LineText`、`measureContentHeight` 与 `textLineHeight` 经 `lp.zenith.canvas_ffi.elementFontSpec` 透传元素字族至共享字形度量 |
+| `src/browser/layout.zig` | `fonts`, `transform_rect` | L1248–L2912 (12 处) | `LineText`、`measureContentHeight` 与 `textLineHeight` 经 `lp.zenith.canvas_ffi.elementFontSpec` 透传元素字族至共享字形度量；`boxTop`/`boxTopFrom`/`positionedReach`/`originStep`/`placedInsets` 折入内联与样式表双向/百分比 `translate`/`transform` 偏移，并在 `Anchor` 补齐 `inset: 0; margin: auto` 纵向居中 |
+| `src/browser/pdf.zig` | `fonts` | L1229 | 因内置 `NotoSansSC-VF.ttf` 已合法覆盖 `日本`，将 `missing glyphs keep their text` 单测样本调整为内置字库未覆盖的韩文 `한글` |
+| `src/browser/screenshot.zig` | `visual_style` | L207–L1775 (100 处) | 扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 契约并接入 `lp.zenith.visual_style`（`html`/`body` 画布背景传播、元素盒视觉样式、继承文字样式、原子行内元素独立建盒与 CSS 2.1 Appendix E `z-index` 层叠排序） |
 | `src/browser/text_measure.zig` | `fonts` | L22 | `width`、`substringWidth`、`charExtentWithFont`、`fontBox` 与 `LineWrap` 接入共享 Rust `fontique`/`parley`/`skrifa` 字形度量 |
 | `src/browser/webapi/Range.zig` | `fingerprint`, `fonts` | L20, L989, L1003 | `Range.getClientRects` 经 `elementFontSpec` + `text_measure.layoutWithFont` 使用真实字族度量，并经 `lp.zenith.transform_rect.transformRectForElement` 应用所属元素及祖先 CSS 变换 |
 | `src/browser/webapi/canvas/CanvasGradient.zig` | `canvas2d` | L24 | 保留线性/径向/锥形渐变参数与解析后的 RGBA 色标列表供 Rust Canvas 2D 着色器使用 |
@@ -151,7 +158,7 @@
 | `src/browser/webapi/webaudio/BaseAudioContext.zig` | `fingerprint` | L40, L41, L129, L197, L308, L312, L510, L511 | 新增 `createAnalyser()` 与 `createBiquadFilter()`、在 `renderQuantum` 拉动旁路 `AnalyserNode` 并在 `deinit` 覆盖 `.analyser`/`.biquad_filter` 分支 |
 | `src/browser/webapi/webaudio/BiquadFilterNode.zig` | `fingerprint` | L17 | 新增 W3C WebAudio `BiquadFilterNode`（8 种滤波器类型、RBJ 二阶 IIR 逐通道滤波、`getFrequencyResponse` 与单测） |
 | `src/browser/webapi/webaudio/OfflineAudioContext.zig` | `fingerprint` | L282 | 在 `renderSome()` 复制每量子渲染通道后单行调用 `lp.zenith.fingerprint.applyAudioSeed` 接入确定性音频指纹种子（`seed == 0` 零开销位级不变） |
-| `src/rust/render/lib.rs` | `canvas2d`, `fonts` | L25, L26, L1226, L1243, L1244, L1245 | 导出 Rust 模块 `canvas2d` 与 `font_metrics`，并在内嵌字体基线 `FONTS` 中追加开源 Liberation Sans/Serif/Mono Regular 3 族 TTF |
+| `src/rust/render/lib.rs` | `canvas2d`, `fonts`, `visual_style` | L25–L2240 (109 处) | 导出 Rust 模块 `canvas2d` 与 `font_metrics`；内嵌字体基线 `FONTS` 追加开源 Liberation 3 族与官方 SIL OFL `NotoSansSC-VF.ttf`（`wght` 100–900）并启用 `skrifa` 变体坐标、字重缓存键与文字 alpha 绘制；扩展 `LpBox`/`LpRenderOpts`/`LpAbi` 实现画布底色、背景色、圆角、实线边框、透明度、内边距与 `text-align` 光栅化 |
 | `src/browser/tests/canvas/canvas_rendering_context_2d.html` | `canvas2d` | L177, L234 | 同步真实字形 `measureText` 区间与真实 `isPointInPath` 命中测试断言 |
 | `src/browser/tests/canvas/canvas_serialization.html` | `canvas2d` | L37, L90 | 同步真实尺寸敏感 PNG 序列化与 64x32 Blob 体积断言 |
 | `src/browser/tests/canvas/offscreen_canvas.html` | `canvas2d` | L71, L124 | 同步真实 64x64 OffscreenCanvas Blob 体积与真实 `measureText` 断言 |
