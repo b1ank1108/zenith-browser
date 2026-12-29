@@ -9,7 +9,7 @@ use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, Layout, LayoutContext,
     LineHeight, PositionedLayoutItem, TextStyle, WhiteSpaceCollapse,
 };
-use skrifa::instance::{LocationRef, Size};
+use skrifa::instance::{Location, LocationRef, NormalizedCoord, Size};
 use skrifa::{GlyphId, MetadataProvider};
 
 use crate::FONTS;
@@ -126,6 +126,18 @@ struct BundledFamilies {
     sans: Option<FamilyId>,
     serif: Option<FamilyId>,
     mono: Option<FamilyId>,
+    cjk: Option<FamilyId>,
+}
+
+pub(crate) fn run_location(coords: &[i16]) -> Location {
+    if coords.iter().all(|&c| c == 0) {
+        return Location::default();
+    }
+    let mut loc = Location::new(coords.len());
+    for (dst, &bits) in loc.coords_mut().iter_mut().zip(coords) {
+        *dst = NormalizedCoord::from_bits(bits);
+    }
+    loc
 }
 
 fn register_bundled_baseline_fonts(collection: &mut Collection) -> BundledFamilies {
@@ -133,6 +145,7 @@ fn register_bundled_baseline_fonts(collection: &mut Collection) -> BundledFamili
         sans: None,
         serif: None,
         mono: None,
+        cjk: None,
     };
     for (idx, (bytes, name, is_mono)) in FONTS.iter().enumerate() {
         let registered = collection.register_fonts(Blob::new(Arc::new(*bytes)), None);
@@ -143,6 +156,8 @@ fn register_bundled_baseline_fonts(collection: &mut Collection) -> BundledFamili
                 out.mono = Some(*fam_id);
             } else if name.contains("Serif") && out.serif.is_none() {
                 out.serif = Some(*fam_id);
+            } else if name.contains("NotoSansSC") && out.cjk.is_none() {
+                out.cjk = Some(*fam_id);
             }
         }
     }
@@ -246,15 +261,21 @@ impl SharedFontBase {
                 "Symbola",
             ],
         );
-        let cjk_ids = find_families(
+        let mut cjk_ids = find_families(
             &mut collection,
             &[
+                "Noto Sans SC",
                 "Noto Sans CJK SC",
                 "Noto Sans CJK JP",
                 "Noto Serif CJK SC",
                 "Droid Sans Fallback",
             ],
         );
+        if let Some(id) = bundled.cjk {
+            if !cjk_ids.contains(&id) {
+                cjk_ids.insert(0, id);
+            }
+        }
 
         let mut sans_ids = find_families(&mut collection, preferred_sans_candidates());
         if let Some(id) = bundled.sans {
@@ -582,9 +603,10 @@ impl MetricsEngine {
                     let run_size = run.font_size();
                     let font_ref =
                         skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok();
+                    let run_loc = run_location(run.normalized_coords());
                     let glyph_metrics = font_ref
                         .as_ref()
-                        .map(|f| f.glyph_metrics(Size::new(run_size), LocationRef::default()));
+                        .map(|f| f.glyph_metrics(Size::new(run_size), LocationRef::from(&run_loc)));
                     let bitmap_strikes = font_ref
                         .as_ref()
                         .map(skrifa::bitmap::BitmapStrikes::new)
@@ -1140,6 +1162,64 @@ mod tests {
     }
 
     #[test]
+    fn bundled_only_base_resolves_cjk_fallback_without_system_dirs() {
+        let base = SharedFontBase::init_with_dirs(&[]);
+        assert!(
+            base.known_families.contains("noto sans sc"),
+            "bundled-only font base missing noto sans sc; got {:?}",
+            base.known_families
+        );
+        let mut eng = MetricsEngine {
+            fcx: FontContext {
+                collection: base.collection.clone(),
+                source_cache: base.source_cache.clone(),
+            },
+            lcx: LayoutContext::new(),
+            width_cache: HashMap::new(),
+        };
+
+        let sample = "简体繁體龘齉";
+        for family in ["sans-serif", "serif", "monospace"] {
+            let layout = eng.shape_single_line(sample, family, 24.0, 400.0, false);
+            let mut gids = Vec::new();
+            for line in layout.lines() {
+                for item in line.items() {
+                    if let PositionedLayoutItem::GlyphRun(gr) = item {
+                        gids.extend(gr.glyphs().map(|g| g.id));
+                    }
+                }
+            }
+            assert_eq!(gids.len(), sample.chars().count(), "family={family}");
+            assert!(
+                gids.iter().all(|&id| id != 0),
+                "expected bundled CJK fallback for {family}, got gids={gids:?}"
+            );
+        }
+
+        let reg = eng.measure_text(
+            "中永国龘",
+            "sans-serif",
+            48.0,
+            400.0,
+            false,
+            TEXT_ALIGN_LEFT,
+            TEXT_BASELINE_ALPHABETIC,
+        );
+        let bold = eng.measure_text(
+            "中永国龘",
+            "sans-serif",
+            48.0,
+            700.0,
+            false,
+            TEXT_ALIGN_LEFT,
+            TEXT_BASELINE_ALPHABETIC,
+        );
+        assert!(reg.width > 48.0 * 3.5, "unexpected CJK advance width: {}", reg.width);
+        assert!(reg.actual_bounding_box_ascent > 20.0);
+        assert!(bold.actual_bounding_box_ascent >= reg.actual_bounding_box_ascent);
+    }
+
+    #[test]
     fn system_ui_family_and_ffi_resolve_loaded_sans_font() {
         let fam = system_ui_family();
         let css = system_ui_css_family();
@@ -1232,5 +1312,198 @@ mod tests {
             assert!(e2.width > 0.0);
             assert!(e2.height > 15.0);
         });
+    }
+
+    extern "C" fn collect_png_bytes(
+        ctx: *mut std::os::raw::c_void,
+        data: *const u8,
+        len: usize,
+    ) -> bool {
+        let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+        let slice = unsafe { std::slice::from_raw_parts(data, len) };
+        out.extend_from_slice(slice);
+        true
+    }
+
+    fn render_box_rgba(
+        r: *mut crate::Renderer,
+        text: &str,
+        flags: u32,
+        color: u32,
+        font_size: f32,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let span = crate::LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags,
+            color,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+        let box_item = crate::LpBox {
+            x: 8.0,
+            y: 8.0,
+            width: (width - 16) as f32,
+            height: (height - 16) as f32,
+            spans: &span,
+            spans_len: 1,
+            font_size,
+            flags: 0,
+        };
+        let opts = crate::LpRenderOpts {
+            width,
+            height,
+            clip_x: 0.0,
+            clip_y: 0.0,
+            clip_w: 0.0,
+            clip_h: 0.0,
+            scale: 1.0,
+            flags: 0,
+        };
+        let mut content_h: u32 = 0;
+        let mut png_bytes = Vec::new();
+        let rc = unsafe {
+            crate::lp_render_boxes_png(
+                r,
+                &box_item,
+                1,
+                opts,
+                &mut content_h,
+                (&mut png_bytes as *mut Vec<u8>).cast(),
+                collect_png_bytes,
+            )
+        };
+        assert_eq!(rc, crate::RC_OK);
+        let dec = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        let mut reader = dec.read_info().unwrap();
+        let mut rgba = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut rgba).unwrap();
+        rgba.truncate(info.buffer_size());
+        rgba
+    }
+
+    fn total_darkness(rgba: &[u8]) -> u64 {
+        rgba.chunks_exact(4)
+            .map(|px| (255 - px[0]) as u64 + (255 - px[1]) as u64 + (255 - px[2]) as u64)
+            .sum()
+    }
+
+    #[test]
+    fn renderer_renders_bundled_cjk_simplified_traditional_and_rare_without_tofu() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let sample = "简体中文繁體臺灣瀏覽器龘靐齉饕餮䶮";
+        let span = crate::LpSpan {
+            text: sample.as_ptr(),
+            len: sample.len(),
+            flags: 0,
+            color: 0,
+            href: b"".as_ptr(),
+            href_len: 0,
+        };
+        let block = crate::LpBlock {
+            spans: &span,
+            spans_len: 1,
+            marker: b"".as_ptr(),
+            marker_len: 0,
+            kind: 0,
+            level: 0,
+            list_depth: 0,
+            quote_depth: 0,
+            flags: 0,
+        };
+        let mut layout = std::mem::MaybeUninit::<crate::LpLayout>::uninit();
+        let handle = unsafe { crate::lp_layout_new(r, &block, 1, 600.0, 16.0, layout.as_mut_ptr()) };
+        assert!(!handle.is_null());
+        let layout = unsafe { layout.assume_init() };
+        let glyphs = unsafe { std::slice::from_raw_parts(layout.glyphs, layout.glyphs_len) };
+        assert_eq!(glyphs.len(), sample.chars().count());
+        assert!(
+            glyphs.iter().all(|g| g.id != 0),
+            "expected all CJK glyphs (simplified/traditional/rare) to map non-zero gid, got {:?}",
+            glyphs.iter().map(|g| g.id).collect::<Vec<_>>()
+        );
+        let fonts = unsafe { std::slice::from_raw_parts(layout.fonts, layout.fonts_len) };
+        let has_noto = fonts.iter().any(|f| {
+            let name = unsafe { std::slice::from_raw_parts(f.name, f.name_len) };
+            name == b"NotoSansSC"
+        });
+        assert!(has_noto, "expected bundled NotoSansSC face in layout fonts");
+        unsafe { crate::lp_layout_free(handle) };
+
+        for text in ["简体中文", "繁體臺灣", "龘靐齉饕餮"] {
+            let rgba = render_box_rgba(r, text, 0, 0, 32.0, 240, 80);
+            let dark_pixels = rgba
+                .chunks_exact(4)
+                .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
+                .count();
+            assert!(
+                dark_pixels > 100,
+                "expected non-empty rendered pixels for {text:?}, got {dark_pixels}"
+            );
+        }
+
+        unsafe { crate::lp_render_free(r) };
+    }
+
+    #[test]
+    fn renderer_bold_cjk_is_heavier_than_regular_with_shared_glyph_cache() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let reg1 = render_box_rgba(r, "中永国龘", 0, 0, 48.0, 260, 96);
+        let bold = render_box_rgba(r, "中永国龘", crate::SPAN_BOLD, 0, 48.0, 260, 96);
+        let reg2 = render_box_rgba(r, "中永国龘", 0, 0, 48.0, 260, 96);
+
+        let reg1_ink = total_darkness(&reg1);
+        let bold_ink = total_darkness(&bold);
+        let reg2_ink = total_darkness(&reg2);
+
+        assert!(reg1_ink > 50_000, "regular CJK ink too light: {reg1_ink}");
+        assert!(
+            bold_ink > reg1_ink * 115 / 100,
+            "expected bold CJK ({bold_ink}) to be visibly heavier than regular ({reg1_ink})"
+        );
+        assert_eq!(reg1_ink, reg2_ink, "glyph cache leaked bold outline into regular draw");
+
+        unsafe { crate::lp_render_free(r) };
+    }
+
+    #[test]
+    fn renderer_applies_text_color_alpha_and_preserves_legacy_rgb() {
+        let r = unsafe { crate::lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+
+        let opaque = render_box_rgba(
+            r,
+            "MMMM",
+            crate::SPAN_HAS_COLOR | crate::SPAN_UNDERLINE,
+            0x00ff_0000,
+            48.0,
+            260,
+            96,
+        );
+        let semi = render_box_rgba(
+            r,
+            "MMMM",
+            crate::SPAN_HAS_COLOR | crate::SPAN_UNDERLINE,
+            0x80ff_0000,
+            48.0,
+            260,
+            96,
+        );
+
+        let opaque_min_g = opaque.chunks_exact(4).map(|px| px[1]).min().unwrap();
+        let semi_min_g = semi.chunks_exact(4).map(|px| px[1]).min().unwrap();
+        assert!(opaque_min_g <= 10, "expected opaque red core pixel, min_g={opaque_min_g}");
+        assert!(
+            (115..=140).contains(&semi_min_g),
+            "expected 50% alpha red blended over white (~127), min_g={semi_min_g}"
+        );
+
+        unsafe { crate::lp_render_free(r) };
     }
 }

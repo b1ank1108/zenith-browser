@@ -1151,8 +1151,8 @@ const BAND_ROWS: u32 = 128;
 /// how far outside a band a line can be and still have glyphs reach into it.
 const READER_SLOP: f32 = BASE_SIZE * 2.0 * 1.25;
 
-/// (font, glyph id). Deliberately not the size — see draw_glyph_run.
-type GlyphKey = (usize, u32);
+/// (font, glyph id, variation coords). Deliberately not the size — see draw_glyph_run.
+type GlyphKey = (usize, u32, skrifa::instance::Location); // zenith-hook: fonts
 
 pub struct Renderer {
     fcx: FontContext,
@@ -1223,7 +1223,7 @@ pub(crate) struct Marker {
 /// The bundled faces: (file, PostScript-ish name, monospace). parley hands
 /// back the same `&'static [u8]` it was registered with, so a face is
 /// identified by its data pointer.
-pub(crate) static FONTS: [(&[u8], &str, bool); 7] = [ // zenith-hook: fonts
+pub(crate) static FONTS: [(&[u8], &str, bool); 8] = [ // zenith-hook: fonts
     (include_bytes!("fonts/DejaVuSans.ttf"), "DejaVuSans", false),
     (
         include_bytes!("fonts/DejaVuSans-Bold.ttf"),
@@ -1243,6 +1243,7 @@ pub(crate) static FONTS: [(&[u8], &str, bool); 7] = [ // zenith-hook: fonts
     (include_bytes!("fonts/LiberationSans-Regular.ttf"), "LiberationSans", false), // zenith-hook: fonts
     (include_bytes!("fonts/LiberationSerif-Regular.ttf"), "LiberationSerif", false), // zenith-hook: fonts
     (include_bytes!("fonts/LiberationMono-Regular.ttf"), "LiberationMono", true), // zenith-hook: fonts
+    (include_bytes!("fonts/NotoSansSC-VF.ttf"), "NotoSansSC", false), // zenith-hook: fonts
 ];
 
 /// (font_size, weight, space_before, space_after, line_height)
@@ -1278,6 +1279,7 @@ impl Renderer {
         Self::register(&mut collection, FONTS[1].0);
         let mono = Self::register(&mut collection, FONTS[2].0);
         Self::register(&mut collection, FONTS[3].0);
+        let cjk = Self::register(&mut collection, FONTS[7].0); // zenith-hook: fonts
 
         // Families in file order, faces of a collection (.ttc) in theirs.
         // parley picks per cluster the first family in the list that maps
@@ -1297,6 +1299,9 @@ impl Renderer {
                     fallbacks.push(FallbackFace::new(data, face.index()));
                 }
             }
+        }
+        if !families.contains(&cjk) { // zenith-hook: fonts
+            families.push(cjk); // zenith-hook: fonts
         }
 
         for generic in [
@@ -1383,11 +1388,12 @@ impl Renderer {
                 props.push(StyleProperty::FontSize(size * 0.9));
             }
             if span.flags & SPAN_HAS_COLOR != 0 {
+                let a = (span.color >> 24) as u8; // zenith-hook: fonts
                 let c = Rgba(
                     (span.color >> 16) as u8,
                     (span.color >> 8) as u8,
                     span.color as u8,
-                    0xff,
+                    if a == 0 { 0xff } else { a }, // zenith-hook: fonts
                 );
                 props.push(StyleProperty::Brush(c));
                 props.push(StyleProperty::UnderlineBrush(Some(c)));
@@ -1757,8 +1763,10 @@ impl Renderer {
         // for the life of the process. Unhinted scaling is linear, so folding
         // it into the transform below is equivalent and bounds the cache at
         // (fonts x glyphs).
+        let location = font_metrics::run_location(run.normalized_coords()); // zenith-hook: fonts
+        let loc_ref = LocationRef::from(&location); // zenith-hook: fonts
         let upem = font_ref
-            .metrics(Size::unscaled(), LocationRef::default())
+            .metrics(Size::unscaled(), loc_ref) // zenith-hook: fonts
             .units_per_em as f32;
         if !(upem > 0.0) {
             return;
@@ -1771,7 +1779,7 @@ impl Renderer {
         }
         let mut paint = Paint::default();
         paint.anti_alias = true;
-        paint.set_color_rgba8(style.brush.0, style.brush.1, style.brush.2, 255);
+        paint.set_color_rgba8(style.brush.0, style.brush.1, style.brush.2, style.brush.3); // zenith-hook: fonts
 
         let baseline = oy + gr.baseline();
         let mut x = ox + gr.offset();
@@ -1788,12 +1796,12 @@ impl Renderer {
             }
             let path = self
                 .glyph_cache
-                .entry((font_key, glyph.id))
+                .entry((font_key, glyph.id, location.clone())) // zenith-hook: fonts
                 .or_insert_with(|| {
                     let og = outlines.get(GlyphId::new(glyph.id))?;
                     let mut pen = TinyPen(PathBuilder::new());
                     og.draw(
-                        DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                        DrawSettings::unhinted(Size::unscaled(), loc_ref), // zenith-hook: fonts
                         &mut pen,
                     )
                     .ok()?;
@@ -1821,7 +1829,7 @@ impl Renderer {
             let off = d.offset.unwrap_or(default_off);
             let sz = d.size.unwrap_or(default_size).max(1.0);
             let mut p2 = Paint::default();
-            p2.set_color_rgba8(d.brush.0, d.brush.1, d.brush.2, 255);
+            p2.set_color_rgba8(d.brush.0, d.brush.1, d.brush.2, d.brush.3); // zenith-hook: fonts
             let w = gr.advance().min(right - x0);
             if let Some(r) = Rect::from_xywh(x0, (baseline - off).round(), w, sz.round()) {
                 pixmap.fill_rect(r, &p2, Transform::identity(), None);

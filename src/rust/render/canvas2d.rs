@@ -1573,9 +1573,11 @@ impl Canvas2D {
             let Ok(font_ref) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
                 continue;
             };
+            let location = font_metrics::run_location(run.normalized_coords());
+            let loc_ref = LocationRef::from(&location);
             let outlines = font_ref.outline_glyphs();
             let upem = font_ref
-                .metrics(Size::unscaled(), LocationRef::default())
+                .metrics(Size::unscaled(), loc_ref)
                 .units_per_em as f32;
             let scale = if upem > 0.0 { run_size / upem } else { 0.0 };
             let skew = run
@@ -1597,7 +1599,7 @@ impl Canvas2D {
                         let mut pen = PathPen(PathBuilder::new());
                         if og
                             .draw(
-                                DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                                DrawSettings::unhinted(Size::unscaled(), loc_ref),
                                 &mut pen,
                             )
                             .is_ok()
@@ -3202,5 +3204,28 @@ mod tests {
         let mut readback = vec![0u8; 64 * 64 * 4];
         dst.get_image_data(0, 0, 64, 64, 777, &mut readback);
         assert_eq!(&decoded[..info.buffer_size()], &readback[..]);
+    }
+
+    #[test]
+    fn canvas2d_variable_font_bold_cjk_is_heavier_than_regular() {
+        let render_weight = |weight: f32| -> u64 {
+            let mut c = Canvas2D::new(260, 96);
+            c.state.font_family = "'Noto Sans SC', sans-serif".to_owned();
+            c.state.font_size = 48.0;
+            c.state.font_weight = weight;
+            c.state.fill_style = PaintStyle::Solid([0, 0, 0, 255]);
+            c.draw_text("中永国龘", 8.0, 64.0, f32::NAN, false);
+            let mut rgba = vec![0u8; 260 * 96 * 4];
+            c.get_image_data(0, 0, 260, 96, 0, &mut rgba);
+            rgba.chunks_exact(4).map(|px| px[3] as u64).sum()
+        };
+
+        let regular_alpha = render_weight(400.0);
+        let bold_alpha = render_weight(700.0);
+        assert!(regular_alpha > 20_000, "regular CJK alpha too light: {regular_alpha}");
+        assert!(
+            bold_alpha > regular_alpha * 115 / 100,
+            "expected bold CJK ({bold_alpha}) to be visibly heavier than regular ({regular_alpha})"
+        );
     }
 }
