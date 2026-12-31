@@ -232,9 +232,18 @@ pub fn onAttributeChange(frame: *Frame, element: *Element, attr_name: []const u8
     }
 }
 
+pub fn onParserElementConnected(frame: *Frame, el: *Element) void {
+    if (frame._session.load_mode != .verify) return;
+    if (frame._parse_mode == .fragment) return;
+    if (el.asNode().getDocument(frame)._frame == null) return;
+    if (!std.ascii.eqlIgnoreCase(el.getTagNameLower(), "svg")) return;
+    maybeQueueVerifyLifecycleEvents(frame, el);
+}
+
 pub fn onNodeReady(frame: *Frame, node: *Node, comptime from_parser: bool) void {
     if (frame._session.load_mode != .verify) return;
     if (node.is(Element)) |el| {
+        if ((comptime from_parser) and std.ascii.eqlIgnoreCase(el.getTagNameLower(), "svg")) return;
         const connected = if (comptime from_parser) node.getDocument(frame)._frame != null else node.isConnected();
         if (connected) {
             const owner = if (comptime from_parser) frame else (node.ownerFrame(frame) orelse frame);
@@ -284,6 +293,7 @@ pub fn handleVerifyFragmentImage(frame: *Frame, img: *Element.Html.Image, src: [
 }
 
 const testing = @import("../testing.zig");
+const TestHTTPServer = @import("../TestHTTPServer.zig");
 
 fn expectJs(frame: *Frame, expression: [:0]const u8) !void {
     var ls: js.Local.Scope = undefined;
@@ -291,6 +301,230 @@ fn expectJs(frame: *Frame, expression: [:0]const u8) !void {
     defer ls.deinit();
     const value = try ls.local.exec(expression, null);
     try testing.expect(value.toBool());
+}
+
+fn evalI32(frame: *Frame, expression: [:0]const u8) !i32 {
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const value = try ls.local.exec(expression, null);
+    return value.toI32();
+}
+
+const SvgParserCase = struct {
+    path: []const u8,
+    html: []const u8,
+};
+
+const svg_parser_cases = [_]SvgParserCase{
+    .{ .path = "/svg/div/unclosed", .html = "<!doctype html><html><body><div><svg onload=\"window.__loads=(window.__loads||0)+1\"></div></body></html>" },
+    .{ .path = "/svg/div/closed", .html = "<!doctype html><html><body><div><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></div></body></html>" },
+    .{ .path = "/svg/div/selfclose", .html = "<!doctype html><html><body><div><svg onload=\"window.__loads=(window.__loads||0)+1\"/></div></body></html>" },
+    .{ .path = "/svg/li/unclosed", .html = "<!doctype html><html><body><ul><li><svg onload=\"window.__loads=(window.__loads||0)+1\"></li></ul></body></html>" },
+    .{ .path = "/svg/li/closed", .html = "<!doctype html><html><body><ul><li><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></li></ul></body></html>" },
+    .{ .path = "/svg/li/selfclose", .html = "<!doctype html><html><body><ul><li><svg onload=\"window.__loads=(window.__loads||0)+1\"/></li></ul></body></html>" },
+    .{ .path = "/svg/h2/unclosed", .html = "<!doctype html><html><body><h2><svg onload=\"window.__loads=(window.__loads||0)+1\"></h2></body></html>" },
+    .{ .path = "/svg/h2/closed", .html = "<!doctype html><html><body><h2><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></h2></body></html>" },
+    .{ .path = "/svg/h2/selfclose", .html = "<!doctype html><html><body><h2><svg onload=\"window.__loads=(window.__loads||0)+1\"/></h2></body></html>" },
+    .{ .path = "/svg/section/unclosed", .html = "<!doctype html><html><body><section><svg onload=\"window.__loads=(window.__loads||0)+1\"></section></body></html>" },
+    .{ .path = "/svg/section/closed", .html = "<!doctype html><html><body><section><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></section></body></html>" },
+    .{ .path = "/svg/section/selfclose", .html = "<!doctype html><html><body><section><svg onload=\"window.__loads=(window.__loads||0)+1\"/></section></body></html>" },
+    .{ .path = "/svg/p/unclosed", .html = "<!doctype html><html><body><p><svg onload=\"window.__loads=(window.__loads||0)+1\"></p></body></html>" },
+    .{ .path = "/svg/p/closed", .html = "<!doctype html><html><body><p><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></p></body></html>" },
+    .{ .path = "/svg/p/selfclose", .html = "<!doctype html><html><body><p><svg onload=\"window.__loads=(window.__loads||0)+1\"/></p></body></html>" },
+    .{ .path = "/svg/td/unclosed", .html = "<!doctype html><html><body><table><tr><td><svg onload=\"window.__loads=(window.__loads||0)+1\"></td></tr></table></body></html>" },
+    .{ .path = "/svg/td/closed", .html = "<!doctype html><html><body><table><tr><td><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></td></tr></table></body></html>" },
+    .{ .path = "/svg/td/selfclose", .html = "<!doctype html><html><body><table><tr><td><svg onload=\"window.__loads=(window.__loads||0)+1\"/></td></tr></table></body></html>" },
+};
+
+fn svgVerifyTestHandler(req: *std.http.Server.Request) anyerror!void {
+    const target = req.head.target;
+    if (std.mem.eql(u8, target, "/style.css")) {
+        return req.respond("body { color: #000; }", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "text/css" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/link")) {
+        return req.respond(
+            "<!doctype html><html><head><link rel=\"stylesheet\" href=\"/style.css\" onload=\"window.__linkLoads=(window.__linkLoads||0)+1\" onerror=\"window.__linkErrors=(window.__linkErrors||0)+1\"></head><body>ok</body></html>",
+            .{ .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }} },
+        );
+    }
+    if (std.mem.eql(u8, target, "/template")) {
+        return req.respond(
+            "<!doctype html><html><body><template><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></template></body></html>",
+            .{ .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }} },
+        );
+    }
+    if (std.mem.eql(u8, target, "/csp-block")) {
+        return req.respond(
+            "<!doctype html><html><body><div><svg onload=\"window.__loads=(window.__loads||0)+1\"></svg></div><p><svg onload=\"window.__loads=(window.__loads||0)+1\"></p><table><tr><td><svg onload=\"window.__loads=(window.__loads||0)+1\"></td></tr></table></body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "script-src-attr 'none'" },
+                },
+            },
+        );
+    }
+    for (svg_parser_cases) |case| {
+        if (std.mem.eql(u8, target, case.path)) {
+            return req.respond(case.html, .{
+                .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }},
+            });
+        }
+    }
+    return req.respond("not found", .{ .status = .not_found });
+}
+
+const SvgTestServer = struct {
+    http: TestHTTPServer,
+    thread: std.Thread,
+    port: u16,
+
+    fn start(self: *SvgTestServer) !void {
+        self.http = TestHTTPServer.init(svgVerifyTestHandler, 0);
+        var wg: lp.WaitGroup = .{};
+        wg.start();
+        self.thread = try std.Thread.spawn(.{}, TestHTTPServer.run, .{ &self.http, &wg });
+        wg.wait();
+        self.port = self.http.listener.?.socket.address.getPort();
+    }
+
+    fn stop(self: *SvgTestServer) void {
+        self.http.stop();
+        self.thread.join();
+        self.http.deinit();
+    }
+
+    fn open(self: *const SvgTestServer, path: []const u8) !Session.PageHandle {
+        var url_buf: [128]u8 = undefined;
+        const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:{d}{s}", .{ self.port, path }, 0);
+        const page = try testing.test_session.createPage();
+        errdefer page.close();
+        try page.navigate(url, .{});
+        var runner = testing.test_session.runner(.{});
+        try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
+        return page;
+    }
+};
+
+test "zenith.frame_hooks: verify parser svg onload runs once across all containers and forms" {
+    var srv: SvgTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_csp = session.csp_enforce;
+    defer {
+        session.load_mode = prev_mode;
+        session.csp_enforce = prev_csp;
+    }
+
+    session.load_mode = .verify;
+    session.csp_enforce = false;
+
+    const expected: [svg_parser_cases.len]i32 = @splat(1);
+    var actual: [svg_parser_cases.len]i32 = @splat(0);
+    for (svg_parser_cases, 0..) |case, idx| {
+        const page = try srv.open(case.path);
+        defer page.close();
+        actual[idx] = try evalI32(page.frame().?, "window.__loads || 0");
+    }
+    try testing.expectEqualSlices(i32, &expected, &actual);
+}
+
+test "zenith.frame_hooks: verify parser link stylesheet fires onload once and never onerror" {
+    var srv: SvgTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_resources = session.load_resources;
+    defer {
+        session.load_mode = prev_mode;
+        session.load_resources = prev_resources;
+    }
+
+    session.load_mode = .verify;
+    inline for (.{ true, false }) |load_stylesheet| {
+        session.load_resources = prev_resources;
+        session.load_resources.stylesheet = load_stylesheet;
+
+        const page = try srv.open("/link");
+        defer page.close();
+        const frame = page.frame().?;
+        try testing.expectEqual(@as(i32, 1), try evalI32(frame, "window.__linkLoads || 0"));
+        try testing.expectEqual(@as(i32, 0), try evalI32(frame, "window.__linkErrors || 0"));
+    }
+}
+
+test "zenith.frame_hooks: template, DOMParser, crawl, and full modes do not fire parser svg onload" {
+    var srv: SvgTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_csp = session.csp_enforce;
+    defer {
+        session.load_mode = prev_mode;
+        session.csp_enforce = prev_csp;
+    }
+
+    session.csp_enforce = false;
+    session.load_mode = .verify;
+    {
+        const page = try srv.open("/template");
+        defer page.close();
+        const frame = page.frame().?;
+        try expectJs(frame,
+            \\(() => {
+            \\  const dp = new DOMParser();
+            \\  dp.parseFromString('<div><svg onload="window.__dpLoads=(window.__dpLoads||0)+1"></svg></div>', 'text/html');
+            \\  dp.parseFromString('<div><svg onload="window.__dpLoads=(window.__dpLoads||0)+1"></div>', 'text/html');
+            \\  return true;
+            \\})()
+        );
+        try testing.test_browser.runMacrotasks();
+        try testing.expectEqual(@as(i32, 0), try evalI32(frame, "window.__loads || 0"));
+        try testing.expectEqual(@as(i32, 0), try evalI32(frame, "window.__dpLoads || 0"));
+    }
+
+    inline for (.{ lp.zenith.LoadMode.crawl, lp.zenith.LoadMode.full }) |mode| {
+        session.load_mode = mode;
+        inline for (.{ "/svg/div/unclosed", "/svg/p/unclosed", "/svg/td/closed" }) |path| {
+            const page = try srv.open(path);
+            defer page.close();
+            try testing.expectEqual(@as(i32, 0), try evalI32(page.frame().?, "window.__loads || 0"));
+        }
+    }
+}
+
+test "zenith.frame_hooks: CSP script-src-attr none blocks parser svg onload in verify mode" {
+    var srv: SvgTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_csp = session.csp_enforce;
+    defer {
+        session.load_mode = prev_mode;
+        session.csp_enforce = prev_csp;
+    }
+
+    session.load_mode = .verify;
+    session.csp_enforce = true;
+
+    const page = try srv.open("/csp-block");
+    defer page.close();
+    const frame = page.frame().?;
+    try testing.expectEqual(@as(i32, 0), try evalI32(frame, "window.__loads || 0"));
+    try testing.expectEqual(@as(usize, 3), frame.csp.violations().len);
+    try testing.expectString("script-src-attr", frame.csp.violations()[0].directive);
 }
 
 test "zenith.frame_hooks: init_scripts, verify synthetic events, and javascript URL CSP gating" {
