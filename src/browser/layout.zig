@@ -1132,6 +1132,9 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
                 line += gap;
             }
             line += width;
+            if (!in_row and role == .line) { // zenith-hook: fonts
+                text.addInline(width, owner);
+            }
         } else {
             widest = @max(widest, line + text.end(), width);
             line = 0;
@@ -1228,8 +1231,24 @@ pub fn LineText(comptime mode: ContentMode) type {
         parent: *Element,
         // Set up at the first text with content
         wrap: ?text_measure.LineWrap = null,
+        had_inline: bool = false, // zenith-hook: fonts
+        pending_space: bool = false, // zenith-hook: fonts
 
         const Self = @This();
+
+        fn ensureWrap(self: *Self, owner: *Frame) *text_measure.LineWrap { // zenith-hook: fonts
+            if (self.wrap == null) {
+                const style_manager = &owner._style_manager;
+                const white_space = style_manager.whiteSpace(self.parent);
+                self.wrap = .{
+                    .line_width = textLineWidth(self.parent, mode, white_space, owner),
+                    .font_size = style_manager.computedFontSize(self.parent),
+                    .white_space = white_space,
+                    .font = lp.zenith.canvas_ffi.elementFontSpec(self.parent, owner), // zenith-hook: fonts
+                };
+            }
+            return &self.wrap.?;
+        }
 
         pub fn add(self: *Self, data: []const u8, owner: *Frame) void {
             if (self.wrap) |*w| {
@@ -1237,21 +1256,57 @@ pub fn LineText(comptime mode: ContentMode) type {
                 return;
             }
             if (isAllWhitespace(data)) {
+                if (self.had_inline and data.len > 0) { // zenith-hook: fonts
+                    self.pending_space = true;
+                }
                 return;
             }
-            const style_manager = &owner._style_manager;
-            const white_space = style_manager.whiteSpace(self.parent);
-            self.wrap = .{
-                .line_width = textLineWidth(self.parent, mode, white_space, owner),
-                .font_size = style_manager.computedFontSize(self.parent),
-                .white_space = white_space,
-                .font = lp.zenith.canvas_ffi.elementFontSpec(self.parent, owner), // zenith-hook: fonts
-            };
-            self.wrap.?.add(data);
+            const w = self.ensureWrap(owner); // zenith-hook: fonts
+            if (self.had_inline) {
+                w.has_word = true;
+                w.in_word = !self.pending_space;
+                if (self.pending_space) {
+                    w.add(" ");
+                    self.pending_space = false;
+                }
+            }
+            w.add(data);
+        }
+
+        pub fn addInline(self: *Self, box_width: f64, owner: *Frame) void { // zenith-hook: fonts
+            if (!(box_width > 0)) return;
+            defer {
+                self.had_inline = true;
+                self.pending_space = false;
+            }
+            if (self.wrap) |*w| {
+                if (w.space > 0) {
+                    if (!w.white_space.wrap or w.x + w.space + box_width <= w.line_width) {
+                        w.x += w.space;
+                    }
+                    w.space = 0;
+                }
+                w.open = true;
+                w.has_word = true;
+                w.in_word = true;
+                return;
+            }
+            if (self.pending_space) {
+                const w = self.ensureWrap(owner);
+                const sp = text_measure.widthWithFont(" ", w.font_size, w.font);
+                if (!w.white_space.wrap or sp + box_width <= w.line_width) {
+                    w.x += sp;
+                    w.open = true;
+                }
+                w.has_word = true;
+                w.in_word = true;
+            }
         }
 
         /// The text's width; the next line's text starts afresh.
         pub fn end(self: *Self) f64 {
+            self.had_inline = false; // zenith-hook: fonts
+            self.pending_space = false; // zenith-hook: fonts
             const w = self.wrap orelse return 0;
             self.wrap = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space, .font = w.font };
             return w.lines().width;
@@ -1259,9 +1314,13 @@ pub fn LineText(comptime mode: ContentMode) type {
 
         /// The text's width so far, with the space before what comes next.
         /// The line goes on: more text can follow.
-        pub fn widthBefore(self: *const Self) f64 {
-            const w = self.wrap orelse return 0;
-            return w.lines().width + w.space;
+        pub fn widthBefore(self: *const Self, owner: *Frame) f64 { // zenith-hook: fonts
+            if (self.wrap) |w| return w.lines().width + w.space;
+            if (self.pending_space) {
+                const style_manager = &owner._style_manager;
+                return text_measure.widthWithFont(" ", style_manager.computedFontSize(self.parent), lp.zenith.canvas_ffi.elementFontSpec(self.parent, owner));
+            }
+            return 0;
         }
     };
 }

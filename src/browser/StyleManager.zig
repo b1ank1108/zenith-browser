@@ -3740,7 +3740,7 @@ const property_reach = blk: {
     const layout_ignores = [_]properties.Id{ .@"z-index", .visibility, .opacity, .@"pointer-events", .@"touch-action", .@"overscroll-behavior-x", .@"overscroll-behavior-y", .top, .bottom, .@"inset-block", .@"inset-block-start", .@"inset-block-end" };
 
     // font-size isn't cascaded by any group, but text wraps at it
-    const names = Declarations.names ++ [_][]const u8{ "font", "font-size" };
+    const names = Declarations.names ++ [_][]const u8{ "font", "font-size", "font-family", "font-style", "font-weight" }; // zenith-hook: fonts
     @setEvalBranchQuota(names.len * names.len * 100);
 
     var result: [properties.known_count]Memos = @splat(.empty);

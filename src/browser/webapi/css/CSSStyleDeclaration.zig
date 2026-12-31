@@ -1679,7 +1679,7 @@ fn uaDefaultValue(element: *const Element, id: properties.Id) ?[]const u8 {
     return switch (id) {
         .display => getDefaultDisplay(element),
         .color => getDefaultColor(element),
-        else => null,
+        else => lp.zenith.canvas_ffi.uaDefaultFontProp(element, id), // zenith-hook: fonts
     };
 }
 

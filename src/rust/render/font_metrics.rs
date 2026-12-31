@@ -873,6 +873,7 @@ struct MetricsEngine {
     fcx: FontContext,
     lcx: LayoutContext<[u8; 4]>,
     width_cache: HashMap<WidthCacheKey, f64>,
+    mono_cache: HashMap<String, bool>,
 }
 
 impl MetricsEngine {
@@ -881,7 +882,49 @@ impl MetricsEngine {
             fcx: new_font_context(),
             lcx: LayoutContext::new(),
             width_cache: HashMap::new(),
+            mono_cache: HashMap::new(),
         }
+    }
+
+    fn is_monospace(&mut self, family: &str) -> bool {
+        let trimmed = family.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.len() <= 128 {
+            if let Some(&cached) = self.mono_cache.get(trimmed) {
+                return cached;
+            }
+        }
+        let layout = self.shape_single_line("iM", trimmed, 16.0, 400.0, false);
+        let mut is_mono = false;
+        if let Some(line) = layout.lines().next() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(gr) = item {
+                    let font = gr.run().font();
+                    if let Ok(font_ref) =
+                        skrifa::FontRef::from_index(font.data.as_ref(), font.index)
+                    {
+                        if let Ok(post) = font_ref.post() {
+                            is_mono = post.is_fixed_pitch() != 0;
+                            break;
+                        }
+                    }
+                    let mut glyphs = gr.glyphs();
+                    if let (Some(g0), Some(g1)) = (glyphs.next(), glyphs.next()) {
+                        is_mono = (g0.advance - g1.advance).abs() < 0.01;
+                    }
+                    break;
+                }
+            }
+        }
+        if trimmed.len() <= 128 {
+            if self.mono_cache.len() >= 256 {
+                self.mono_cache.clear();
+            }
+            self.mono_cache.insert(trimmed.to_owned(), is_mono);
+        }
+        is_mono
     }
 
     fn shape_single_line(
@@ -1280,6 +1323,18 @@ pub unsafe extern "C" fn zenith_font_exists(name_ptr: *const u8, name_len: usize
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn zenith_font_is_monospace(
+    family_ptr: *const u8,
+    family_len: usize,
+) -> bool {
+    let family = slice_str(family_ptr, family_len);
+    std::panic::catch_unwind(|| {
+        METRICS_ENGINE.with(|cell| cell.borrow_mut().is_monospace(family))
+    })
+    .unwrap_or(false)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn zenith_font_system_ui_family(
     out_ptr: *mut *const u8,
     out_len: *mut usize,
@@ -1537,6 +1592,7 @@ mod tests {
             },
             lcx: LayoutContext::new(),
             width_cache: HashMap::new(),
+            mono_cache: HashMap::new(),
         };
 
         let sample = "mmmmmmmmmmlli";
@@ -1571,6 +1627,7 @@ mod tests {
             },
             lcx: LayoutContext::new(),
             width_cache: HashMap::new(),
+            mono_cache: HashMap::new(),
         };
 
         let sample = "简体繁體龘齉";
@@ -2212,6 +2269,20 @@ mod tests {
         )
         .expect("draw outline");
         pen.max_y - pen.min_y
+    }
+
+    #[test]
+    fn is_monospace_resolves_css_family_lists() {
+        let mut eng = MetricsEngine::new();
+        assert!(eng.is_monospace("monospace"));
+        assert!(eng.is_monospace("ui-monospace"));
+        assert!(eng.is_monospace("'FakeFont12345', monospace"));
+        assert!(eng.is_monospace("'DejaVu Sans Mono', sans-serif"));
+        assert!(eng.is_monospace("'Liberation Mono'"));
+        assert!(!eng.is_monospace("sans-serif"));
+        assert!(!eng.is_monospace("serif"));
+        assert!(!eng.is_monospace("'DejaVu Sans', monospace"));
+        assert!(!eng.is_monospace(""));
     }
 
     #[test]

@@ -1533,10 +1533,10 @@ const BoxCollector = struct {
         self.applyStyle(style, 1);
         if (tag == .img) {
             if (el.getAttributeInterned("alt")) |alt| {
-                const prev_italic = self.inherited.css_italic; // zenith-hook: visual_style
-                self.inherited.css_italic = true; // zenith-hook: visual_style
+                const prev_italic = self.inherited.font.italic; // zenith-hook: visual_style
+                self.inherited.font.italic = true; // zenith-hook: visual_style
                 try self.renderText(alt);
-                self.inherited.css_italic = prev_italic; // zenith-hook: visual_style
+                self.inherited.font.italic = prev_italic; // zenith-hook: visual_style
             }
         }
         return self.open(.init(content), .{ .box = .{ .style = style, .hidden = parent_hidden, .breaks = breaks, .index = index, .inherited = parent_inherited, .stacking = parent_stacking } });
@@ -1591,7 +1591,6 @@ const BoxCollector = struct {
             self.inherited,
             seg.box_opacity,
             self.link > 0,
-            self.mono > 0 or self.pre > 0,
             self.hidden,
             LINK_COLOR,
             SPAN_BOLD,
@@ -1602,6 +1601,16 @@ const BoxCollector = struct {
             SPAN_HAS_COLOR,
             SPAN_HIDDEN,
         );
+    }
+
+    fn appendSpace(self: *BoxCollector, seg: *Segment) Error!void { // zenith-hook: visual_style
+        const style = lp.zenith.visual_style.spaceSpanStyle(seg.text_flags, seg.text_color, self.currentSpanStyle(seg), SPAN_HAS_COLOR);
+        if (style.flags != seg.text_flags or style.color != seg.text_color) {
+            try self.flushSpan(seg);
+            seg.text_flags = style.flags;
+            seg.text_color = style.color;
+        }
+        try self.text.append(self.arena, ' ');
     }
 
     fn renderText(self: *BoxCollector, text: []const u8) Error!void {
@@ -1620,9 +1629,7 @@ const BoxCollector = struct {
         var it = std.mem.tokenizeAny(u8, text, " \t\n\r");
         while (it.next()) |word| {
             if (seg.pending_space and (self.text.items.len > seg.text_start or self.spans.items.len > seg.spans_start)) {
-                // In the run before it, so a link's underline doesn't
-                // start at the gap
-                try self.text.append(self.arena, ' ');
+                try self.appendSpace(seg); // zenith-hook: visual_style
             }
             try self.append(seg, word);
             seg.pending_space = true;

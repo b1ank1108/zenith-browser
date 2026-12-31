@@ -34,18 +34,21 @@ pub const Inherited = struct {
     opacity: f32 = 1.0,
     own_opacity: f32 = 1.0,
     text_align: u8 = TEXT_ALIGN_LEFT,
-    css_bold: ?bool = null,
-    css_italic: ?bool = null,
+    font: canvas_ffi.ResolvedFont = .{},
     suppress_link_underline: bool = false,
     css_underline: bool = false,
     css_strike: bool = false,
 
     pub fn isBold(self: Inherited) bool {
-        return self.css_bold orelse false;
+        return self.font.bold;
     }
 
     pub fn isItalic(self: Inherited) bool {
-        return self.css_italic orelse false;
+        return self.font.italic;
+    }
+
+    pub fn isMono(self: Inherited) bool {
+        return self.font.mono;
     }
 };
 
@@ -196,8 +199,8 @@ pub fn initialInherited(root: *Node, frame: *Frame) Inherited {
     return state;
 }
 
-/// Steps inherited visual state (`color`, `opacity`, `text-align`, `font-weight`,
-/// `font-style`, `text-decoration`) from `parent` to child element `el`.
+/// Steps inherited visual state (`color`, `opacity`, `text-align`, `font-family`,
+/// `font-weight`, `font-style`, `text-decoration`) from `parent` to child element `el`.
 pub fn stepInherited(parent: Inherited, el: *Element, tag: Element.Tag, owner: *Frame) Inherited {
     var out = parent;
     const is_link = tag == .a and el.getAttributeInterned("href") != null;
@@ -207,29 +210,21 @@ pub fn stepInherited(parent: Inherited, el: *Element, tag: Element.Tag, owner: *
         out.suppress_link_underline = false;
     }
 
-    const tag_bold = switch (tag) {
-        .b, .strong, .th, .h1, .h2, .h3, .h4, .h5, .h6 => true,
-        else => false,
-    };
-    const tag_italic = switch (tag) {
-        .i, .em, .dfn => true,
-        else => false,
-    };
     const tag_center = tag == .center or tag == .button;
+
+    var stack_buf: [4096]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&stack_buf);
+    out.font = canvas_ffi.stepElementFont(parent.font, el, owner, &fba);
 
     const style_manager = &owner._style_manager;
     const has_rules = style_manager.unsynced or style_manager.cascade.sourceCount() > 0;
     if (!el._flags.has_inline_style and !has_rules) {
-        if (tag_bold) out.css_bold = true;
-        if (tag_italic) out.css_italic = true;
         if (tag_center) out.text_align = TEXT_ALIGN_CENTER;
         out.own_opacity = 1.0;
         return out;
     }
 
-    var stack_buf: [4096]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&stack_buf);
-
+    fba.reset();
     if (style_manager.cascadedValue(fba.allocator(), el, .color)) |raw| {
         const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
         if (std.ascii.eqlIgnoreCase(trimmed, "inherit") or std.ascii.eqlIgnoreCase(trimmed, "unset") or std.ascii.eqlIgnoreCase(trimmed, "currentcolor")) {
@@ -285,38 +280,6 @@ pub fn stepInherited(parent: Inherited, el: *Element, tag: Element.Tag, owner: *
     }
 
     fba.reset();
-    if (style_manager.cascadedValue(fba.allocator(), el, .@"font-weight")) |raw| {
-        const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
-        if (std.ascii.eqlIgnoreCase(trimmed, "inherit") or std.ascii.eqlIgnoreCase(trimmed, "unset")) {
-            out.css_bold = parent.css_bold;
-        } else if (isInitialKeyword(trimmed)) {
-            out.css_bold = false;
-        } else if (parseFontWeightBold(trimmed)) |b| {
-            out.css_bold = b;
-        } else if (tag_bold) {
-            out.css_bold = true;
-        }
-    } else if (tag_bold) {
-        out.css_bold = true;
-    }
-
-    fba.reset();
-    if (style_manager.cascadedValue(fba.allocator(), el, .@"font-style")) |raw| {
-        const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
-        if (std.ascii.eqlIgnoreCase(trimmed, "inherit") or std.ascii.eqlIgnoreCase(trimmed, "unset")) {
-            out.css_italic = parent.css_italic;
-        } else if (isInitialKeyword(trimmed)) {
-            out.css_italic = false;
-        } else if (parseFontStyleItalic(trimmed)) |it| {
-            out.css_italic = it;
-        } else if (tag_italic) {
-            out.css_italic = true;
-        }
-    } else if (tag_italic) {
-        out.css_italic = true;
-    }
-
-    fba.reset();
     const deco_raw = style_manager.cascadedValue(fba.allocator(), el, .@"text-decoration-line") orelse
         style_manager.cascadedValue(fba.allocator(), el, .@"text-decoration");
     if (deco_raw) |raw| {
@@ -330,7 +293,6 @@ pub fn resolveSpanStyle(
     inherited: Inherited,
     box_opacity: f32,
     in_link: bool,
-    in_mono: bool,
     hidden: bool,
     link_color: u32,
     span_bold: u32,
@@ -346,7 +308,7 @@ pub fn resolveSpanStyle(
     if (inherited.isItalic()) flags |= span_italic;
     if ((in_link and !inherited.suppress_link_underline) or inherited.css_underline) flags |= span_underline;
     if (inherited.css_strike) flags |= span_strike;
-    if (in_mono) flags |= span_mono;
+    if (inherited.isMono()) flags |= span_mono;
     if (hidden) flags |= span_hidden;
 
     const rel_op: f32 = if (box_opacity > 0.0) std.math.clamp(inherited.opacity / box_opacity, 0.0, 1.0) else 0.0;
@@ -384,6 +346,18 @@ pub fn resolveSpanStyle(
     }
 
     return .{ .flags = flags, .color = span_color };
+}
+
+/// Collapsed space between two runs keeps only the styling both sides share,
+/// preventing monospace/bold/link styling from spilling onto outer spaces.
+pub fn spaceSpanStyle(prev_flags: u32, prev_color: u32, next: SpanStyle, span_has_color: u32) SpanStyle {
+    var flags = prev_flags & next.flags;
+    var col = prev_color;
+    if ((flags & span_has_color) != 0 and col != next.color) {
+        flags &= ~span_has_color;
+    }
+    if ((flags & span_has_color) == 0) col = 0;
+    return .{ .flags = flags, .color = col };
 }
 
 /// Resolves per-box visual style (`background-color`, `border-*`, `border-radius`,
@@ -761,21 +735,6 @@ pub fn parseTextAlign(raw: []const u8) ?u8 {
     {
         return TEXT_ALIGN_RIGHT;
     }
-    return null;
-}
-
-fn parseFontWeightBold(raw: []const u8) ?bool {
-    if (std.ascii.eqlIgnoreCase(raw, "bold") or std.ascii.eqlIgnoreCase(raw, "bolder")) return true;
-    if (std.ascii.eqlIgnoreCase(raw, "normal") or std.ascii.eqlIgnoreCase(raw, "lighter")) return false;
-    const n = std.fmt.parseFloat(f64, raw) catch return null;
-    if (!std.math.isFinite(n) or n < 1 or n > 1000) return null;
-    return n >= 600.0;
-}
-
-fn parseFontStyleItalic(raw: []const u8) ?bool {
-    if (std.ascii.eqlIgnoreCase(raw, "normal")) return false;
-    if (std.ascii.eqlIgnoreCase(raw, "italic")) return true;
-    if (std.ascii.startsWithIgnoreCase(raw, "oblique")) return true;
     return null;
 }
 

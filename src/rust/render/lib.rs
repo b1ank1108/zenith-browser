@@ -107,11 +107,12 @@ pub const BOX_CLIP: u32 = 1 << 1;
 /// (white-space: pre or nowrap).
 pub const BOX_NOWRAP: u32 = 1 << 2;
 
-/// The box's text is drawn only in the lines that fit inside the box's
-/// height; a line that does is drawn whole, even past the box's right edge
-/// (overflow: hidden, where a glyph wider than the layout measured it
-/// shouldn't be lost).
+/// Vertical overflow clip (`overflow-y: hidden|clip|scroll|auto`): only lines // zenith-hook: visual_style
+/// that fit inside the box's padding height are drawn; horizontal clipping is // zenith-hook: visual_style
+/// controlled independently by `BOX_CLIP_X`. // zenith-hook: visual_style
 pub const BOX_CLIP_LINES: u32 = 1 << 3;
+/// Horizontal overflow clip (`overflow-x: hidden|clip|scroll|auto`): glyphs // zenith-hook: visual_style
+/// past the box's right padding edge are omitted without clipping lines vertically. // zenith-hook: visual_style
 pub const BOX_CLIP_X: u32 = 1 << 4; // zenith-hook: visual_style
 
 pub const TEXT_ALIGN_LEFT: u8 = 0; // zenith-hook: visual_style
@@ -121,7 +122,7 @@ pub const TEXT_ALIGN_RIGHT: u8 = 2; // zenith-hook: visual_style
 /// A box placed by the page's own layout (`lp_render_boxes_png`), in CSS px
 /// from the top-left of the output. Its text starts at the box's top-left
 /// corner and wraps at its width (unless BOX_NOWRAP), but isn't clipped to
-/// it unless BOX_CLIP or BOX_CLIP_LINES.
+/// it unless BOX_CLIP, BOX_CLIP_LINES, or BOX_CLIP_X. // zenith-hook: visual_style
 #[repr(C)]
 #[derive(Clone, Copy)] // zenith-hook: visual_style
 pub struct LpBox {

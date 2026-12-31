@@ -2313,6 +2313,7 @@ pub const LineCursor = struct {
                 continue;
             }
             self.x += width + layout.inlineMargins(sibling, owner);
+            if (self.text) |*t| t.addInline(width, owner); // zenith-hook: fonts
         }
         if (self.mode == .row) {
             self.addTextItem();
@@ -2328,7 +2329,7 @@ pub const LineCursor = struct {
             }
             return x + placed.lead + placed.between * self.items + placed.auto * autos;
         }
-        return self.x + if (self.text) |*t| t.widthBefore() else 0;
+        return self.x + if (self.text) |*t| t.widthBefore(owner) else 0; // zenith-hook: fonts
     }
 
     // A row's next item, a gap after the one before it

@@ -157,6 +157,12 @@ pub const FontSpec = struct {
     italic: bool = false,
 };
 
+pub const ResolvedFont = struct {
+    bold: bool = false,
+    italic: bool = false,
+    mono: bool = false,
+};
+
 pub const ParsedFont = struct {
     size: f64,
     weight: f32 = 400.0,
@@ -165,6 +171,7 @@ pub const ParsedFont = struct {
 };
 
 pub extern "c" fn zenith_font_exists(name_ptr: [*]const u8, name_len: usize) bool;
+pub extern "c" fn zenith_font_is_monospace(family_ptr: [*]const u8, family_len: usize) bool;
 pub extern "c" fn zenith_font_system_ui_family(
     out_ptr: *[*]const u8,
     out_len: *usize,
@@ -355,6 +362,46 @@ pub fn canvasSeed(session: *const Session) u64 {
 pub fn fontExists(name: []const u8) bool {
     if (name.len == 0) return false;
     return zenith_font_exists(name.ptr, name.len);
+}
+
+pub fn isMonospaceFamily(family: []const u8) bool {
+    const trimmed = std.mem.trim(u8, family, &std.ascii.whitespace);
+    if (trimmed.len == 0) return false;
+    if (std.ascii.eqlIgnoreCase(trimmed, "monospace") or std.ascii.eqlIgnoreCase(trimmed, "ui-monospace")) {
+        return true;
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "sans-serif") or
+        std.ascii.eqlIgnoreCase(trimmed, "serif") or
+        std.ascii.eqlIgnoreCase(trimmed, "system-ui"))
+    {
+        return false;
+    }
+    return zenith_font_is_monospace(trimmed.ptr, trimmed.len);
+}
+
+pub fn isBoldWeight(weight: f32) bool {
+    return weight >= 600.0;
+}
+
+/// HTML UA stylesheet defaults for font properties, shared by `getComputedStyle`,
+/// layout text measurement, and screenshot rendering.
+pub fn uaDefaultFontProp(el: *const Element, id: properties.Id) ?[]const u8 {
+    if (el._type != .html) return null;
+    return switch (id) {
+        .@"font-weight" => switch (el.getTag()) {
+            .b, .strong, .th, .h1, .h2, .h3, .h4, .h5, .h6 => "700",
+            else => null,
+        },
+        .@"font-style" => switch (el.getTag()) {
+            .i, .em, .dfn => "italic",
+            else => null,
+        },
+        .@"font-family" => switch (el.getTag()) {
+            .code, .kbd, .samp, .pre, .tt => "monospace",
+            else => null,
+        },
+        else => null,
+    };
 }
 
 pub fn systemUiFontFamily() []const u8 {
@@ -581,17 +628,62 @@ fn lookupInlineFontProp(el: *Element, style_manager: *StyleManager, comptime pro
     return null;
 }
 
-fn lookupFontProp(el: *Element, owner: *Frame, use_cascade: bool, comptime prop: properties.Id, comptime attr_name: []const u8) ?[]const u8 {
+const FontPropStep = union(enum) {
+    inherit,
+    initial,
+    value: []const u8,
+};
+
+fn resolveOwnFontProp(
+    el: *Element,
+    owner: *Frame,
+    allocator: Allocator,
+    use_cascade: bool,
+    comptime prop: properties.Id,
+    comptime attr_name: []const u8,
+) FontPropStep {
     const style_manager = &owner._style_manager;
-    const raw = (if (use_cascade)
-        style_manager.cascadedValue(owner.local_arena, el, prop)
+    const has_css = el._flags.has_inline_style or (use_cascade and (style_manager.unsynced or style_manager.cascade.sourceCount() > 0));
+    const raw = (if (has_css)
+        (if (use_cascade)
+            style_manager.cascadedValue(allocator, el, prop)
+        else
+            lookupInlineFontProp(el, style_manager, prop))
     else
-        lookupInlineFontProp(el, style_manager, prop)) orelse
+        null) orelse
         if (el._namespace == .svg) el.getAttributeSafe(comptime .wrap(attr_name)) else null;
-    const v = raw orelse return null;
-    const trimmed = std.mem.trim(u8, v, " \t\r\n");
-    if (trimmed.len == 0 or isInheritKeyword(trimmed)) return null;
-    return trimmed;
+    if (raw) |v| {
+        const trimmed = std.mem.trim(u8, v, &std.ascii.whitespace);
+        if (trimmed.len > 0) {
+            if (isInheritKeyword(trimmed)) return .inherit;
+            if (std.ascii.eqlIgnoreCase(trimmed, "initial")) return .initial;
+            if (std.ascii.eqlIgnoreCase(trimmed, "revert") or std.ascii.eqlIgnoreCase(trimmed, "revert-layer")) {
+                if (uaDefaultFontProp(el, prop)) |ua| return .{ .value = ua };
+                return .inherit;
+            }
+            return .{ .value = trimmed };
+        }
+    }
+    if (uaDefaultFontProp(el, prop)) |ua| return .{ .value = ua };
+    return .inherit;
+}
+
+fn resolveOwnWeight(el: *Element, owner: *Frame, allocator: Allocator, use_cascade: bool) ?f32 {
+    return switch (resolveOwnFontProp(el, owner, allocator, use_cascade, .@"font-weight", "font-weight")) {
+        .inherit => null,
+        .initial => 400.0,
+        .value => |trimmed| parseFontWeight(trimmed) orelse
+            if (uaDefaultFontProp(el, .@"font-weight")) |ua| parseFontWeight(ua) else null,
+    };
+}
+
+fn resolveOwnStyle(el: *Element, owner: *Frame, allocator: Allocator, use_cascade: bool) ?bool {
+    return switch (resolveOwnFontProp(el, owner, allocator, use_cascade, .@"font-style", "font-style")) {
+        .inherit => null,
+        .initial => false,
+        .value => |trimmed| parseFontStyle(trimmed) orelse
+            if (uaDefaultFontProp(el, .@"font-style")) |ua| parseFontStyle(ua) else null,
+    };
 }
 
 pub fn elementFontSpec(element: *Element, owner: *Frame) FontSpec {
@@ -601,6 +693,8 @@ pub fn elementFontSpec(element: *Element, owner: *Frame) FontSpec {
     var has_style = false;
 
     const use_cascade = !owner._style_manager.unsynced;
+    var stack_buf: [1024]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&stack_buf);
 
     var current: ?*Element = element;
     var hops: usize = 0;
@@ -608,30 +702,28 @@ pub fn elementFontSpec(element: *Element, owner: *Frame) FontSpec {
         if (hops >= 64 or (has_family and has_weight and has_style)) break;
 
         if (!has_family) {
-            if (lookupFontProp(el, owner, use_cascade, .@"font-family", "font-family")) |trimmed| {
-                if (!std.ascii.eqlIgnoreCase(trimmed, "initial")) {
+            switch (resolveOwnFontProp(el, owner, owner.local_arena, use_cascade, .@"font-family", "font-family")) {
+                .inherit => {},
+                .initial => has_family = true,
+                .value => |trimmed| {
                     spec.family = trimmed;
-                }
-                has_family = true;
+                    has_family = true;
+                },
             }
         }
 
         if (!has_weight) {
-            if (lookupFontProp(el, owner, use_cascade, .@"font-weight", "font-weight")) |trimmed| {
-                if (parseFontWeight(trimmed)) |w| {
-                    spec.weight = w;
-                }
+            fba.reset();
+            if (resolveOwnWeight(el, owner, fba.allocator(), use_cascade)) |w| {
+                spec.weight = w;
                 has_weight = true;
             }
         }
 
         if (!has_style) {
-            if (lookupFontProp(el, owner, use_cascade, .@"font-style", "font-style")) |trimmed| {
-                if (std.ascii.eqlIgnoreCase(trimmed, "italic") or std.ascii.startsWithIgnoreCase(trimmed, "oblique")) {
-                    spec.italic = true;
-                } else if (std.ascii.eqlIgnoreCase(trimmed, "normal") or std.ascii.eqlIgnoreCase(trimmed, "initial")) {
-                    spec.italic = false;
-                }
+            fba.reset();
+            if (resolveOwnStyle(el, owner, fba.allocator(), use_cascade)) |it| {
+                spec.italic = it;
                 has_style = true;
             }
         }
@@ -639,6 +731,34 @@ pub fn elementFontSpec(element: *Element, owner: *Frame) FontSpec {
         current = el.asNode().flatTreeParentElement(owner);
     }
     return spec;
+}
+
+pub fn stepElementFont(
+    parent: ResolvedFont,
+    el: *Element,
+    owner: *Frame,
+    scratch: *std.heap.FixedBufferAllocator,
+) ResolvedFont {
+    var out = parent;
+
+    scratch.reset();
+    switch (resolveOwnFontProp(el, owner, scratch.allocator(), true, .@"font-family", "font-family")) {
+        .inherit => {},
+        .initial => out.mono = false,
+        .value => |trimmed| out.mono = isMonospaceFamily(trimmed),
+    }
+
+    scratch.reset();
+    if (resolveOwnWeight(el, owner, scratch.allocator(), true)) |w| {
+        out.bold = isBoldWeight(w);
+    }
+
+    scratch.reset();
+    if (resolveOwnStyle(el, owner, scratch.allocator(), true)) |it| {
+        out.italic = it;
+    }
+
+    return out;
 }
 
 fn isInheritKeyword(v: []const u8) bool {
@@ -651,6 +771,12 @@ fn parseFontWeight(v: []const u8) ?f32 {
     if (std.ascii.eqlIgnoreCase(v, "lighter")) return 300.0;
     const n = std.fmt.parseFloat(f32, v) catch return null;
     if (n >= 1.0 and n <= 1000.0) return n;
+    return null;
+}
+
+fn parseFontStyle(v: []const u8) ?bool {
+    if (std.ascii.eqlIgnoreCase(v, "normal") or std.ascii.eqlIgnoreCase(v, "initial")) return false;
+    if (std.ascii.eqlIgnoreCase(v, "italic") or std.ascii.startsWithIgnoreCase(v, "oblique")) return true;
     return null;
 }
 

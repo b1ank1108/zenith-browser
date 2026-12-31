@@ -1,5 +1,6 @@
 const std = @import("std");
 
+const js = @import("../browser/js/js.zig");
 const Frame = @import("../browser/Frame.zig");
 const Element = @import("../browser/webapi/Element.zig");
 const screenshot = @import("../browser/screenshot.zig");
@@ -575,4 +576,155 @@ test "zenith.visual_style: overflow-y clip clips vertically without clipping hor
     try testing.expect(countDarkPixels(img, 10, 10, 70, 38) > 30);
     try testing.expect(countDarkPixels(img, 74, 10, 200, 38) > 30);
     try std_testing.expectEqual(@as(u32, 0), countDarkPixels(img, 0, 40, 240, 115));
+}
+
+fn renderDocPngBytes(arena: Allocator, css: []const u8, body_html: []const u8, width: u32, height: u32) ![]const u8 {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    _ = try setupDoc(frame, css, body_html);
+
+    const browser = frame.page.session.browser;
+    browser.setViewportOverride(.{ .width = width, .height = height, .scale = 1 });
+    defer browser.setViewportOverride(null);
+
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    _ = try screenshot.png(arena, .{ .root = frame.document.asNode() }, .{
+        .width = width,
+        .height = height,
+        .mode = .layout,
+    }, &aw.writer, frame);
+    return aw.written();
+}
+
+fn evalRectWidth(frame: *Frame, arena: Allocator, id: []const u8) !f64 {
+    const expr = try std.fmt.allocPrintSentinel(
+        arena,
+        "document.getElementById('{s}').getBoundingClientRect().width",
+        .{id},
+        0,
+    );
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const val = try ls.local.exec(expr, null);
+    return try val.toZig(f64);
+}
+
+test "zenith.visual_style: default-bold and monospace text in content-sized nowrap boxes match visible under overflow hidden" {
+    var arena = std.heap.ArenaAllocator.init(std_testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const cases = [_]struct { name: []const u8, before: []const u8, after: []const u8 }{
+        .{ .name = "h1", .before = "<h1 style=\"", .after = "\">Plain heading that fits</h1>" },
+        .{ .name = "h2", .before = "<h2 style=\"", .after = "\">Plain heading that fits</h2>" },
+        .{ .name = "h3_zh", .before = "<h3 style=\"", .after = "\">今日要闻 Apple 发布会</h3>" },
+        .{ .name = "th", .before = "<table><tr><th style=\"", .after = "\">Total amount</th></tr></table>" },
+        .{ .name = "a_b", .before = "<a href=\"x\" style=\"", .after = "\">Read <b>more about it</b></a>" },
+        .{ .name = "strong", .before = "<strong style=\"", .after = "\">Important notice</strong>" },
+        .{ .name = "span_strong", .before = "<span style=\"", .after = "\"><strong>Important notice</strong></span>" },
+        .{ .name = "span_code", .before = "<span style=\"", .after = "\">Run <code>make test</code> now</span>" },
+        .{ .name = "code_i", .before = "<code style=\"", .after = "\">iiiiiiiiii</code>" },
+        .{ .name = "pre_i", .before = "<pre style=\"", .after = "\">iiiiiiiiii</pre>" },
+        .{ .name = "kbd_i", .before = "<kbd style=\"", .after = "\">iiiiiiiiii</kbd>" },
+        .{ .name = "samp_i", .before = "<samp style=\"", .after = "\">iiiiiiiiii</samp>" },
+        .{ .name = "css_mono_m", .before = "<span style=\"font-family:monospace;", .after = "\">MMMMMMMMMM</span>" },
+        .{ .name = "code_sans_m", .before = "<code style=\"font-family:sans-serif;", .after = "\">MMMMMMMMMM</code>" },
+    };
+
+    const box_modes = [_]struct { name: []const u8, style: []const u8, wrap_flex: bool }{
+        .{ .name = "inline-block", .style = "display:inline-block;margin:0;white-space:nowrap;", .wrap_flex = false },
+        .{ .name = "flex", .style = "margin:0;white-space:nowrap;", .wrap_flex = true },
+        .{ .name = "float", .style = "float:left;margin:0;white-space:nowrap;", .wrap_flex = false },
+        .{ .name = "abs", .style = "position:absolute;margin:0;white-space:nowrap;", .wrap_flex = false },
+    };
+
+    for (box_modes) |bm| {
+        for (cases) |c| {
+            _ = arena.reset(.retain_capacity);
+            var pngs: [3][]const u8 = undefined;
+            const overflows = [_][]const u8{ "overflow:visible", "overflow:hidden", "overflow-x:hidden" };
+            for (overflows, 0..) |ov, idx| {
+                const inner = try std.fmt.allocPrint(aa, "{s}{s}{s}{s}", .{ c.before, bm.style, ov, c.after });
+                const body = if (bm.wrap_flex)
+                    try std.fmt.allocPrint(aa, "<div style=\"display:flex\">{s}</div>", .{inner})
+                else
+                    inner;
+                pngs[idx] = try renderDocPngBytes(aa, "body { margin: 8px; background: #ffffff; }", body, 320, 64);
+            }
+            if (!std.mem.eql(u8, pngs[0], pngs[1]) or !std.mem.eql(u8, pngs[0], pngs[2])) {
+                std.debug.print("ink clipped under overflow hidden for {s} / {s}\n", .{ bm.name, c.name });
+                return error.TestExpectedEqual;
+            }
+        }
+    }
+}
+
+test "zenith.visual_style: default-bold heading and strong layout width match explicit font-weight bold" {
+    var arena = std.heap.ArenaAllocator.init(std_testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const base = "position:absolute;left:0;top:0;margin:0;white-space:nowrap;font-size:18px";
+    _ = try setupDoc(
+        frame,
+        "body { margin: 0; }",
+        \\<h2 id="h2" style="
+        ++ base ++
+            \\">Plain heading that fits</h2>
+            \\<h2 id="h2-bold" style="
+        ++ base ++
+            \\;font-weight:bold">Plain heading that fits</h2>
+            \\<h2 id="h2-norm" style="
+        ++ base ++
+            \\;font-weight:normal">Plain heading that fits</h2>
+            \\<span id="span-strong" style="
+        ++ base ++
+            \\"><strong>Plain heading that fits</strong></span>
+            \\<span id="span-plain" style="
+        ++ base ++
+            \\">Plain heading that fits</span>
+            \\<code id="code-i" style="
+        ++ base ++
+            \\">iiiiiiiiii</code>
+            \\<span id="span-mono-i" style="
+        ++ base ++
+            \\;font-family:monospace">iiiiiiiiii</span>
+        ,
+    );
+
+    const w_h2 = try evalRectWidth(frame, aa, "h2");
+    const w_h2_bold = try evalRectWidth(frame, aa, "h2-bold");
+    const w_h2_norm = try evalRectWidth(frame, aa, "h2-norm");
+    const w_span_strong = try evalRectWidth(frame, aa, "span-strong");
+    const w_span_plain = try evalRectWidth(frame, aa, "span-plain");
+    const w_code_i = try evalRectWidth(frame, aa, "code-i");
+    const w_span_mono_i = try evalRectWidth(frame, aa, "span-mono-i");
+
+    try testing.expectDelta(w_h2_bold, w_h2, 0.5);
+    try testing.expectDelta(w_h2_bold, w_span_strong, 0.5);
+    try testing.expect(w_h2 > w_span_plain + 10.0);
+    try testing.expectDelta(w_span_plain, w_h2_norm, 0.5);
+    try testing.expectDelta(w_span_mono_i, w_code_i, 0.5);
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        const ok = try ls.local.exec(
+            \\(() => {
+            \\  const h2 = document.getElementById('h2');
+            \\  const code = document.getElementById('code-i');
+            \\  if (getComputedStyle(h2).fontWeight !== '700') return false;
+            \\  if (getComputedStyle(code).fontFamily !== 'monospace') return false;
+            \\  h2.style.fontWeight = 'normal';
+            \\  const after = h2.getBoundingClientRect().width;
+            \\  const plain = document.getElementById('span-plain').getBoundingClientRect().width;
+            \\  return Math.abs(after - plain) < 0.5;
+            \\})()
+        , null);
+        try testing.expect(ok.toBool());
+    }
 }
