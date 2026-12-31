@@ -3604,6 +3604,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
                     _ = Element.Build.call(el, "connected", .{ el, self }) catch |err| {
                         log.err(.bug, "build.connected", .{ .tag = el.getTag(), .err = err, .type = self._type, .url = self.url });
                     };
+                    lp.zenith.frame_hooks.onParserElementConnected(self, el); // zenith-hook: synthetic_events
                     try Element.Html.Custom.enqueueConnectedCallbackOnElement(true, el, self);
                 }
             }
