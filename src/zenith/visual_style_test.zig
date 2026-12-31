@@ -474,3 +474,105 @@ test "zenith.visual_style: unstyled link with near-zero opacity child paints hid
     }
     try std_testing.expectEqual(@as(u32, 0), non_white);
 }
+
+fn countDarkPixels(img: DecodedPng, x0: u32, y0: u32, x1: u32, y1: u32) u32 {
+    var count: u32 = 0;
+    for (y0..y1) |y| {
+        for (x0..x1) |x| {
+            const p = img.pixel(@intCast(x), @intCast(y));
+            if (p[0] < 180 and p[1] < 180 and p[2] < 180) count += 1;
+        }
+    }
+    return count;
+}
+
+fn expectSolidRect(img: DecodedPng, x0: u32, y0: u32, x1: u32, y1: u32, want: [4]u8) !void {
+    for (y0..y1) |y| {
+        for (x0..x1) |x| {
+            try std_testing.expectEqual(want, img.pixel(@intCast(x), @intCast(y)));
+        }
+    }
+}
+
+test "zenith.visual_style: overflow-x hidden clips nowrap title and continuation text inside column" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const img = try renderDocPng(
+        testing.arena_allocator,
+        frame,
+        \\* { box-sizing: border-box; }
+        \\body { margin: 0; background: #ffffff; }
+        \\.row { display: flex; width: 232px; }
+        \\.row2 { display: flex; width: 232px; margin-top: 12px; }
+        \\.col-left { width: 100px; height: 40px; border-right: 4px solid #2563eb; padding: 6px 8px;
+        \\            overflow-x: hidden; white-space: nowrap; font-size: 16px; color: #000000; }
+        \\.col-cont { width: 100px; height: 64px; border-right: 4px solid #2563eb; padding: 6px 8px;
+        \\            overflow-x: hidden; white-space: nowrap; font-size: 16px; color: #000000; }
+        \\.col-right { width: 120px; height: 40px; margin-left: 12px; background: #f8fafc; }
+        \\.col-right-tall { width: 120px; height: 64px; margin-left: 12px; background: #f8fafc; }
+    ,
+        \\<div class="row"><div class="col-left">VeryLongProjectTitleThatMustNotSpillIntoNextColumn</div><div class="col-right"></div></div>
+        \\<div class="row2"><div class="col-cont"><div style="height: 18px"></div>TrailingContinuationTextMustAlsoClipCleanly</div><div class="col-right-tall"></div></div>
+    ,
+        240,
+        130,
+    );
+
+    const border_blue = [4]u8{ 0x25, 0x63, 0xeb, 0xff };
+    const white = [4]u8{ 0xff, 0xff, 0xff, 0xff };
+    const col_bg = [4]u8{ 0xf8, 0xfa, 0xfc, 0xff };
+
+    try testing.expect(countDarkPixels(img, 8, 6, 96, 38) > 30);
+    try expectSolidRect(img, 96, 0, 100, 40, border_blue);
+    try expectSolidRect(img, 100, 0, 112, 40, white);
+    try expectSolidRect(img, 112, 0, 232, 40, col_bg);
+
+    try testing.expect(countDarkPixels(img, 8, 74, 96, 114) > 30);
+    try expectSolidRect(img, 96, 52, 100, 116, border_blue);
+    try expectSolidRect(img, 112, 52, 232, 116, col_bg);
+}
+
+test "zenith.visual_style: overflow-x clip clips horizontally without clipping multi-line vertical overflow" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const img = try renderDocPng(
+        testing.arena_allocator,
+        frame,
+        \\* { box-sizing: border-box; }
+        \\body { margin: 0; background: #ffffff; }
+        \\.clip-x { position: absolute; left: 10px; top: 10px; width: 60px; height: 24px;
+        \\          overflow-x: clip; white-space: nowrap; font-size: 16px; color: #000000; }
+    ,
+        \\<div class="clip-x">MMMMMMMMMMMM<br>MM<br>MM<br>MM<br>MM<br>MM<br>MM<br>MM</div>
+    ,
+        240,
+        220,
+    );
+
+    try testing.expect(countDarkPixels(img, 10, 10, 70, 34) > 30);
+    try std_testing.expectEqual(@as(u32, 0), countDarkPixels(img, 70, 10, 235, 200));
+    try testing.expect(countDarkPixels(img, 10, 34, 70, 60) > 20);
+    try testing.expect(countDarkPixels(img, 10, 140, 70, 185) > 20);
+}
+
+test "zenith.visual_style: overflow-y clip clips vertically without clipping horizontal overflow" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const img = try renderDocPng(
+        testing.arena_allocator,
+        frame,
+        \\* { box-sizing: border-box; }
+        \\body { margin: 0; background: #ffffff; }
+        \\.clip-y { position: absolute; left: 10px; top: 10px; width: 60px; height: 28px;
+        \\          overflow-y: clip; white-space: nowrap; font-size: 16px; color: #000000; }
+    ,
+        \\<div class="clip-y">MMMMMMMMMMMM<br>MMMM<br>MMMM</div>
+    ,
+        240,
+        120,
+    );
+
+    try testing.expect(countDarkPixels(img, 10, 10, 70, 38) > 30);
+    try testing.expect(countDarkPixels(img, 74, 10, 200, 38) > 30);
+    try std_testing.expectEqual(@as(u32, 0), countDarkPixels(img, 0, 40, 240, 115));
+}
