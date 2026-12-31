@@ -389,6 +389,7 @@ const BOX_OUTLINE: u32 = 1 << 0;
 const BOX_CLIP: u32 = 1 << 1;
 const BOX_NOWRAP: u32 = 1 << 2;
 const BOX_CLIP_LINES: u32 = 1 << 3;
+const BOX_CLIP_X: u32 = 1 << 4; // zenith-hook: visual_style
 
 const TEXT_ALIGN_LEFT: u8 = lp.zenith.visual_style.TEXT_ALIGN_LEFT; // zenith-hook: visual_style
 const TEXT_ALIGN_CENTER: u8 = lp.zenith.visual_style.TEXT_ALIGN_CENTER; // zenith-hook: visual_style
@@ -576,6 +577,7 @@ const LpAbi = extern struct {
     box_clip: u32,
     box_nowrap: u32,
     box_clip_lines: u32,
+    box_clip_x: u32, // zenith-hook: visual_style
     text_align_left: u32, // zenith-hook: visual_style
     text_align_center: u32, // zenith-hook: visual_style
     text_align_right: u32, // zenith-hook: visual_style
@@ -1383,6 +1385,7 @@ const BoxCollector = struct {
         text_align: u8 = TEXT_ALIGN_LEFT, // zenith-hook: visual_style
         pad_left: f32 = 0, // zenith-hook: visual_style
         pad_right: f32 = 0, // zenith-hook: visual_style
+        box_flags: u32 = 0, // zenith-hook: visual_style
         stacking: lp.zenith.visual_style.StackingState = .{}, // zenith-hook: visual_style
         pending_space: bool = false,
     };
@@ -1483,10 +1486,8 @@ const BoxCollector = struct {
             flags |= BOX_CLIP;
         }
         const clips = style_manager.overflowClipAxes(el);
-        if (clips.x or clips.y) {
-            // Only the lines that fit its height
-            flags |= BOX_CLIP_LINES;
-        }
+        if (clips.y) flags |= BOX_CLIP_LINES; // zenith-hook: visual_style
+        if (clips.x) flags |= BOX_CLIP_X; // zenith-hook: visual_style
         if (style_manager.whiteSpace(el).wrap == false) {
             flags |= BOX_NOWRAP;
         }
@@ -1516,7 +1517,7 @@ const BoxCollector = struct {
         try self.segments.append(self.arena, .{
             .box = index,
             .x = x,
-            .width = width,
+            .width = @max(0, width - visual.border_width[1]), // zenith-hook: visual_style
             .next_y = y,
             .font_size = font_size,
             .spans_start = @intCast(self.spans.items.len),
@@ -1524,7 +1525,8 @@ const BoxCollector = struct {
             .box_opacity = visual.opacity,
             .text_align = visual.text_align,
             .pad_left = visual.border_width[3] + visual.pad_left,
-            .pad_right = visual.border_width[1] + visual.pad_right,
+            .pad_right = visual.pad_right, // zenith-hook: visual_style
+            .box_flags = flags & (BOX_CLIP_X | BOX_NOWRAP), // zenith-hook: visual_style
             .stacking = self.stacking,
         });
 
@@ -1640,7 +1642,7 @@ const BoxCollector = struct {
                 .spans = &.{},
                 .spans_len = 0,
                 .font_size = seg.font_size,
-                .flags = 0,
+                .flags = seg.box_flags, // zenith-hook: visual_style
                 .pad_left = seg.pad_left,
                 .pad_right = seg.pad_right,
                 .opacity = seg.box_opacity,
@@ -1756,6 +1758,7 @@ test "browser.screenshot: rust abi matches" {
         .box_clip = BOX_CLIP,
         .box_nowrap = BOX_NOWRAP,
         .box_clip_lines = BOX_CLIP_LINES,
+        .box_clip_x = BOX_CLIP_X, // zenith-hook: visual_style
         .text_align_left = TEXT_ALIGN_LEFT, // zenith-hook: visual_style
         .text_align_center = TEXT_ALIGN_CENTER, // zenith-hook: visual_style
         .text_align_right = TEXT_ALIGN_RIGHT, // zenith-hook: visual_style
@@ -2519,15 +2522,14 @@ test "browser.screenshot: layout png clips a box's text to its overflow" {
     try testing.expectEqual(true, std.mem.eql(u8, blank, hidden));
 
     const boxes = try collectBoxes(testing.arena_allocator, .{ .root = frame.document.asNode() }, .{ .width = 320, .mode = .layout }, frame);
-    try testing.expectEqual(BOX_CLIP_LINES, boxes[boxes.len - 1].flags);
+    try testing.expectEqual(BOX_CLIP_LINES | BOX_CLIP_X, boxes[boxes.len - 1].flags); // zenith-hook: visual_style
 
-    // A line that fits the height is drawn whole, past the right edge
     const nowrap = "position: absolute; top: 0; width: 10px; height: 40px; overflow: hidden; white-space: nowrap";
     const blank_line = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'></div>");
     const short = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'>add make</div>");
     const long = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'>add make fmt</div>");
     try testing.expectEqual(false, std.mem.eql(u8, blank_line, short));
-    try testing.expectEqual(false, std.mem.eql(u8, short, long));
+    try testing.expectEqual(true, std.mem.eql(u8, short, long)); // zenith-hook: visual_style
 
     // Without the overflow, the text spills out of the box and paints
     const shown = try render.draw(tall ++ "<h2 style='position: absolute; top: 0; width: 1px; height: 1px'><span>Folders and files</span></h2>");

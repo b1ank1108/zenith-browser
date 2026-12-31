@@ -112,6 +112,7 @@ pub const BOX_NOWRAP: u32 = 1 << 2;
 /// (overflow: hidden, where a glyph wider than the layout measured it
 /// shouldn't be lost).
 pub const BOX_CLIP_LINES: u32 = 1 << 3;
+pub const BOX_CLIP_X: u32 = 1 << 4; // zenith-hook: visual_style
 
 pub const TEXT_ALIGN_LEFT: u8 = 0; // zenith-hook: visual_style
 pub const TEXT_ALIGN_CENTER: u8 = 1; // zenith-hook: visual_style
@@ -370,6 +371,7 @@ pub struct LpAbi {
     pub box_clip: u32,
     pub box_nowrap: u32,
     pub box_clip_lines: u32,
+    pub box_clip_x: u32, // zenith-hook: visual_style
     pub text_align_left: u32, // zenith-hook: visual_style
     pub text_align_center: u32, // zenith-hook: visual_style
     pub text_align_right: u32, // zenith-hook: visual_style
@@ -543,6 +545,7 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         box_clip: BOX_CLIP,
         box_nowrap: BOX_NOWRAP,
         box_clip_lines: BOX_CLIP_LINES,
+        box_clip_x: BOX_CLIP_X, // zenith-hook: visual_style
         text_align_left: TEXT_ALIGN_LEFT as u32, // zenith-hook: visual_style
         text_align_center: TEXT_ALIGN_CENTER as u32, // zenith-hook: visual_style
         text_align_right: TEXT_ALIGN_RIGHT as u32, // zenith-hook: visual_style
@@ -2030,19 +2033,27 @@ impl Renderer {
             let mut text_x = x + inset_left; // zenith-hook: visual_style
             let text_y = y + inset_top; // zenith-hook: visual_style
 
-            let fit = if b.flags & BOX_CLIP != 0 {
-                Some(Fit {
-                    width: (width - inset_left - inset_right).max(0.0),
-                    height: (height - inset_top - inset_bottom).max(0.0),
-                }) // zenith-hook: visual_style
-            } else if b.flags & BOX_CLIP_LINES != 0 {
-                Some(Fit {
-                    width: f32::INFINITY,
-                    height: (height - border_width[0] - border_width[2] - b.pad_top.max(0.0) * scale).max(0.0),
-                }) // zenith-hook: visual_style
-            } else {
-                None
-            };
+            let clip_box = b.flags & BOX_CLIP != 0; // zenith-hook: visual_style
+            let clip_x = clip_box || (b.flags & BOX_CLIP_X != 0); // zenith-hook: visual_style
+            let clip_y = clip_box || (b.flags & BOX_CLIP_LINES != 0); // zenith-hook: visual_style
+            let fit = (clip_x || clip_y).then(|| Fit {
+                width: if clip_box {
+                    (width - inset_left - inset_right).max(0.0)
+                } else if clip_x {
+                    (width - border_width[1] - border_width[3] - b.pad_left.max(0.0) * scale)
+                        .max(0.0)
+                } else {
+                    f32::INFINITY
+                },
+                height: if clip_box {
+                    (height - inset_top - inset_bottom).max(0.0)
+                } else if clip_y {
+                    (height - border_width[0] - border_width[2] - b.pad_top.max(0.0) * scale)
+                        .max(0.0)
+                } else {
+                    f32::INFINITY
+                },
+            }); // zenith-hook: visual_style
             let alignment = match b.text_align { // zenith-hook: visual_style
                 TEXT_ALIGN_CENTER => Alignment::Center,
                 TEXT_ALIGN_RIGHT => Alignment::End,
@@ -2072,7 +2083,7 @@ impl Renderer {
                         _ => {}
                     }
                 }
-                if fit.is_none() {
+                if !clip_y { // zenith-hook: visual_style
                     extent = extent.max(inset_top + layout.height()); // zenith-hook: visual_style
                 }
                 text = Some(layout);
@@ -2385,5 +2396,126 @@ impl OutlinePen for TinyPen {
     }
     fn close(&mut self) {
         self.0.close();
+    }
+}
+
+#[cfg(test)]
+mod tests { // zenith-hook: visual_style
+    use super::*;
+
+    extern "C" fn collect_png(ctx: *mut c_void, data: *const u8, len: usize) -> bool {
+        let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+        true
+    }
+
+    fn render_box_rgba(b: LpBox, width: u32, height: u32) -> Vec<u8> {
+        let r = unsafe { lp_render_new(std::ptr::null(), 0) };
+        assert!(!r.is_null());
+        let opts = LpRenderOpts {
+            width,
+            height,
+            clip_x: 0.0,
+            clip_y: 0.0,
+            clip_w: 0.0,
+            clip_h: 0.0,
+            scale: 1.0,
+            flags: 0,
+            bg_color: 0xffff_ffff,
+        };
+        let mut png_bytes = Vec::new();
+        let mut content_h = 0u32;
+        let rc = unsafe {
+            lp_render_boxes_png(
+                r,
+                &b,
+                1,
+                opts,
+                &mut content_h,
+                &mut png_bytes as *mut Vec<u8> as *mut c_void,
+                collect_png,
+            )
+        };
+        unsafe { lp_render_free(r) };
+        assert_eq!(rc, RC_OK);
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        let mut reader = decoder.read_info().expect("valid png");
+        let mut buf = vec![0u8; reader.output_buffer_size().expect("png buffer size")];
+        let info = reader.next_frame(&mut buf).expect("decoded frame");
+        assert_eq!((info.width, info.height), (width, height));
+        buf.truncate(info.buffer_size());
+        buf
+    }
+
+    fn dark_pixels(rgba: &[u8], stride_w: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> usize {
+        let mut n = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * stride_w + x) * 4) as usize;
+                if rgba[i] < 180 && rgba[i + 1] < 180 && rgba[i + 2] < 180 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn lp_abi_exports_box_clip_x_distinct_from_other_flags() {
+        let mut abi = std::mem::MaybeUninit::<LpAbi>::zeroed();
+        unsafe { lp_render_abi(abi.as_mut_ptr()) };
+        let abi = unsafe { abi.assume_init() };
+        assert_eq!(abi.box_clip_x, BOX_CLIP_X);
+        assert_eq!(
+            abi.box_clip_x & (abi.box_outline | abi.box_clip | abi.box_nowrap | abi.box_clip_lines),
+            0
+        );
+    }
+
+    #[test]
+    fn single_axis_clip_flags_clip_only_the_enabled_axis() {
+        let text = "MMMMMMMMMMMM\nMM\nMM\nMM\nMM\nMM\nMM\nMM";
+        let span = LpSpan {
+            text: text.as_ptr(),
+            len: text.len(),
+            flags: SPAN_HAS_COLOR,
+            color: 0xff00_0000,
+            href: std::ptr::null(),
+            href_len: 0,
+        };
+        let make_box = |flags: u32| LpBox {
+            x: 10.0,
+            y: 10.0,
+            width: 60.0,
+            height: 24.0,
+            spans: &span,
+            spans_len: 1,
+            font_size: 16.0,
+            flags,
+            bg_color: 0,
+            border_radius: 0.0,
+            border_width: [0.0, 4.0, 0.0, 0.0],
+            border_color: [0, 0xff25_63eb, 0, 0],
+            pad_top: 0.0,
+            pad_right: 4.0,
+            pad_bottom: 0.0,
+            pad_left: 4.0,
+            opacity: 1.0,
+            text_align: TEXT_ALIGN_LEFT,
+        };
+
+        let rgba_x = render_box_rgba(make_box(BOX_CLIP_X | BOX_NOWRAP), 240, 220);
+        assert!(dark_pixels(&rgba_x, 240, 14, 10, 66, 34) > 20);
+        assert_eq!(dark_pixels(&rgba_x, 240, 66, 10, 235, 200), 0);
+        assert!(dark_pixels(&rgba_x, 240, 14, 140, 66, 185) > 20);
+
+        let rgba_y = render_box_rgba(make_box(BOX_CLIP_LINES | BOX_NOWRAP), 240, 120);
+        assert!(dark_pixels(&rgba_y, 240, 74, 10, 200, 34) > 20);
+        assert_eq!(dark_pixels(&rgba_y, 240, 0, 36, 240, 115), 0);
+
+        let rgba_both = render_box_rgba(make_box(BOX_CLIP | BOX_NOWRAP), 240, 120);
+        assert!(dark_pixels(&rgba_both, 240, 14, 10, 62, 34) > 20);
+        assert_eq!(dark_pixels(&rgba_both, 240, 62, 10, 235, 34), 0);
+        assert_eq!(dark_pixels(&rgba_both, 240, 0, 36, 240, 115), 0);
     }
 }
