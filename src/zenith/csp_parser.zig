@@ -25,7 +25,7 @@ pub fn parsePolicy(allocator: Allocator, raw_policy: []const u8, from_meta: bool
         const value_part = if (name_end < trimmed.len) trimCspWhitespace(trimmed[name_end + 1 ..]) else "";
 
         if (std.ascii.eqlIgnoreCase(dir_name, "sandbox")) {
-            // Per W3C CSP Level 3 §3.2 / §4.2.1: sandbox is ignored in <meta> and Report-Only.
+            // Per W3C CSP Level 3 §3.3 / §4.2.1: sandbox is ignored in <meta> and Report-Only.
             if (from_meta or report_only) continue;
             // Per W3C CSP Level 3 §2.2.1: duplicate directives in the same policy are ignored.
             if (policy.sandbox_blocks_scripts != null) continue;

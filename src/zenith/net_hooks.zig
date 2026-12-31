@@ -76,24 +76,21 @@ pub fn addWebSocketBaselineHeaders(
     try conn.addHeader(allocator, "Accept-Language", client.getAcceptLanguage());
 }
 
-pub fn onBeforeRequest(client: *HttpClient, transfer: *HttpClient.Transfer) !bool {
-    // Cancel speculative script preloads (preload.prescan / <link rel=preload as=script>)
-    // before any network connection when HTTP CSP sandbox disables scripting.
-    if (!transfer.req.internal and transfer.req.resource_type == .script) {
-        if (transfer.owner) |owner| {
-            if (owner.log_page != null) {
-                switch (owner.scope) {
-                    .frame => |frame| {
-                        if (frame.csp.sandboxBlocksScripts()) {
-                            transfer.failAsync(error.TransferCanceled);
-                            return true;
-                        }
-                    },
-                    .worker => {},
-                }
-            }
-        }
+fn cancelSandboxedScriptTransfer(transfer: *HttpClient.Transfer) bool {
+    if (transfer.req.internal or transfer.req.resource_type != .script) return false;
+    const owner = transfer.owner orelse return false;
+    switch (owner.scope) {
+        .frame => |frame| {
+            if (!frame.csp.sandboxBlocksScripts()) return false;
+            transfer.failAsync(error.TransferCanceled);
+            return true;
+        },
+        .worker => return false,
     }
+}
+
+pub fn onBeforeRequest(client: *HttpClient, transfer: *HttpClient.Transfer) !bool {
+    if (cancelSandboxedScriptTransfer(transfer)) return true;
     const ng = client.net_guard orelse return false;
     transfer._notify_cdp = true;
     if (!ng.isHostInScope(transfer.req.url)) {

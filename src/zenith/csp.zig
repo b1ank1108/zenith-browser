@@ -1255,7 +1255,6 @@ test "zenith.csp: 20. HTTP sandbox blocks all script vectors regardless of scrip
 test "zenith.csp: 21. sandbox duplicate-directive precedence, multi-policy intersection, allow-scripts, meta, and report-only" {
     const origin = "https://app.example.com";
 
-    // Duplicate sandbox in same policy: first wins per W3C CSP Level 3 §2.2.1.
     {
         var c_block = CspState.init(testing.allocator);
         defer c_block.deinit();
@@ -1300,7 +1299,6 @@ test "zenith.csp: 21. sandbox duplicate-directive precedence, multi-policy inter
         }
     }
 
-    // <meta> and Report-Only ignore sandbox per W3C CSP Level 3 §3.2 / §4.2.1.
     {
         var c_meta = CspState.init(testing.allocator);
         defer c_meta.deinit();

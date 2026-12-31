@@ -588,12 +588,18 @@ test "zenith.frame_hooks: init_scripts, verify synthetic events, and javascript 
 
 const SandboxCounters = struct {
     sandbox_ext: std.atomic.Value(usize) = .init(0),
+    sandbox_mod: std.atomic.Value(usize) = .init(0),
+    sandbox_modpre: std.atomic.Value(usize) = .init(0),
+    sandbox_preload: std.atomic.Value(usize) = .init(0),
     sandbox_dyn: std.atomic.Value(usize) = .init(0),
     ok_script: std.atomic.Value(usize) = .init(0),
     child_ext: std.atomic.Value(usize) = .init(0),
 
     fn reset(self: *SandboxCounters) void {
         self.sandbox_ext.store(0, .release);
+        self.sandbox_mod.store(0, .release);
+        self.sandbox_modpre.store(0, .release);
+        self.sandbox_preload.store(0, .release);
         self.sandbox_dyn.store(0, .release);
         self.ok_script.store(0, .release);
         self.child_ext.store(0, .release);
@@ -607,6 +613,24 @@ fn sandboxHttpHandler(req: *std.http.Server.Request) anyerror!void {
     if (std.mem.eql(u8, target, "/sandbox-ext.js")) {
         _ = sandbox_counters.sandbox_ext.fetchAdd(1, .acq_rel);
         return req.respond("window.__ext = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/sandbox-mod.js")) {
+        _ = sandbox_counters.sandbox_mod.fetchAdd(1, .acq_rel);
+        return req.respond("window.__mod = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/sandbox-modpre.js")) {
+        _ = sandbox_counters.sandbox_modpre.fetchAdd(1, .acq_rel);
+        return req.respond("export const p = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/sandbox-preload.js")) {
+        _ = sandbox_counters.sandbox_preload.fetchAdd(1, .acq_rel);
+        return req.respond("window.__pre = 1;", .{
             .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
         });
     }
@@ -630,7 +654,12 @@ fn sandboxHttpHandler(req: *std.http.Server.Request) anyerror!void {
     }
     if (std.mem.eql(u8, target, "/sandbox-all")) {
         return req.respond(
-            "<!doctype html><html><head><script src=\"/sandbox-ext.js\"></script></head><body>" ++
+            "<!doctype html><html><head>" ++
+                "<link rel=\"preload\" as=\"script\" href=\"/sandbox-preload.js\">" ++
+                "<link rel=\"modulepreload\" href=\"/sandbox-modpre.js\">" ++
+                "<script src=\"/sandbox-ext.js\"></script>" ++
+                "<script type=\"module\" src=\"/sandbox-mod.js\"></script>" ++
+                "</head><body>" ++
                 "<script>window.__inline = 1;</script>" ++
                 "<div id=\"btn\" onclick=\"window.__onclick = 1\"></div>" ++
                 "<svg onload=\"window.__svg = 1\"></svg>" ++
@@ -808,8 +837,13 @@ test "zenith.frame_hooks: HTTP CSP sandbox blocks all script vectors and externa
         const frame = page.frame().?;
 
         try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_ext.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_mod.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_modpre.load(.acquire));
+        try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_preload.load(.acquire));
         try expectJs(frame,
             \\window.__ext === undefined &&
+            \\window.__mod === undefined &&
+            \\window.__pre === undefined &&
             \\window.__inline === undefined &&
             \\window.__svg === undefined &&
             \\window.__img === undefined
@@ -943,6 +977,27 @@ test "zenith.frame_hooks: HTTP CSP sandbox inherits script blocking to about:bla
     }
 
     try testing.expect(saw_blank and saw_srcdoc and saw_http_none and saw_http_allow);
+
+    try expectJs(frame,
+        \\(() => {
+        \\  const blob = new Blob(["<script>window.__blobScript=1;<\/script><svg onload='window.__blobSvg=1'></svg>"], { type: 'text/html' });
+        \\  const f = document.createElement('iframe');
+        \\  f.src = URL.createObjectURL(blob);
+        \\  document.body.appendChild(f);
+        \\  return true;
+        \\})()
+    );
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
+    var saw_blob = false;
+    for (frame.child_frames.items) |child| {
+        if (std.mem.startsWith(u8, child.url, "blob:")) {
+            saw_blob = true;
+            try expectJs(child, "window.__blobScript === undefined && window.__blobSvg === undefined");
+            try testing.expect(hasViolationDirective(child, "sandbox"));
+        }
+    }
+    try testing.expect(saw_blob);
 }
 
 test "zenith.frame_hooks: scanner init_scripts and rpc_navigate.evalInFrame still execute on HTTP CSP sandbox page" {
