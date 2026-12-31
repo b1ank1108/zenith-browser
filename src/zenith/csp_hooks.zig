@@ -67,7 +67,8 @@ fn setAllowCodeGen(ctx: *js.Context, allow: bool) bool {
 
 pub fn syncCodeGen(frame: *Frame) void {
     if (csp.hasNativeV8ModifyCodeGenCallback()) {
-        const intercept = frame._session.sink_observer != null or (frame.csp.enabled and frame.csp.policies.items.len > 0);
+        const intercept = frame._session.sink_observer != null or
+            (frame.csp.enabled and (frame.csp.policies.items.len > 0 or frame.csp.sandboxBlocksScripts()));
         _ = setAllowCodeGen(frame.js, !intercept);
     } else {
         const allow = frame.csp.shouldAllowV8CodeGen();
@@ -424,4 +425,115 @@ test "zenith.csp_hooks: meta CSP enforces eval, timers, inline scripts, handlers
     try testing.expect(hasSinkKind(&obs, "setTimeout.string"));
     try testing.expect(hasSinkKind(&obs, "setInterval.string"));
     try testing.expect(frame.csp.violations().len >= 6);
+}
+
+test "zenith.csp_hooks: HTTP sandbox blocks eval, timers, inline scripts, handlers, and dynamic import while meta/report-only is ignored" {
+    const session = testing.test_session;
+    const prev_csp = session.csp_enforce;
+    defer session.csp_enforce = prev_csp;
+    session.csp_enforce = true;
+
+    {
+        const frame = try testing.createFrame();
+        defer testing.test_session.closeAllPages();
+        try frame.document.injectBlank(frame);
+        frame.url = "https://app.example.test/";
+        frame.origin = "https://app.example.test";
+
+        try frame.csp.addHeader("sandbox; script-src * 'unsafe-inline' 'unsafe-eval'", false, false);
+        syncCodeGen(frame);
+
+        try expectJs(frame, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "(() => { try { new Function('return 2'); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "setTimeout('window.__st = 1', 0) === 0");
+        try expectJs(frame, "setInterval('window.__si = 1', 0) === 0");
+        try expectJs(frame,
+            \\(() => {
+            \\  const s = document.createElement('script');
+            \\  s.textContent = 'window.__inl = 1';
+            \\  document.body.appendChild(s);
+            \\  const d = document.createElement('div');
+            \\  d.setAttribute('onclick', 'window.__attr = 1');
+            \\  document.body.appendChild(d);
+            \\  d.click();
+            \\  return window.__inl === undefined && window.__attr === undefined;
+            \\})()
+        );
+
+        {
+            var ls: js.Local.Scope = undefined;
+            frame.js.localScope(&ls);
+            defer ls.deinit();
+            const rej = blockDynamicImport(frame.js, "https://app.example.test/mod.js", &ls.local);
+            try testing.expect(rej != null);
+            (js.Promise{ .local = &ls.local, .handle = rej.? }).markAsHandled();
+        }
+
+        try testing.expect(frame.csp.violations().len >= 7);
+        for (frame.csp.violations()) |v| {
+            try testing.expectString("sandbox", v.directive);
+        }
+    }
+
+    {
+        const frame = try testing.createFrame();
+        defer testing.test_session.closeAllPages();
+        try frame.document.injectBlank(frame);
+        frame.url = "https://app.example.test/";
+        frame.origin = "https://app.example.test";
+
+        try frame.csp.addHeader("sandbox", false, true);
+        try expectJs(frame,
+            \\(() => {
+            \\  const m = document.createElement('meta');
+            \\  m.setAttribute('http-equiv', 'Content-Security-Policy');
+            \\  m.setAttribute('content', 'sandbox');
+            \\  document.head.appendChild(m);
+            \\  return true;
+            \\})()
+        );
+        syncCodeGen(frame);
+
+        try expectJs(frame, "eval('1+1') === 2 && new Function('return 3')() === 3");
+        try expectJs(frame,
+            \\(() => {
+            \\  const s = document.createElement('script');
+            \\  s.textContent = 'window.__inlOk = 1';
+            \\  document.body.appendChild(s);
+            \\  const d = document.createElement('div');
+            \\  d.setAttribute('onclick', 'window.__attrOk = 1');
+            \\  document.body.appendChild(d);
+            \\  d.click();
+            \\  return window.__inlOk === 1 && window.__attrOk === 1;
+            \\})()
+        );
+        {
+            var ls: js.Local.Scope = undefined;
+            frame.js.localScope(&ls);
+            defer ls.deinit();
+            try testing.expect(blockDynamicImport(frame.js, "https://app.example.test/mod.js", &ls.local) == null);
+        }
+        try testing.expectEqual(@as(usize, 0), frame.csp.violations().len);
+    }
+
+    {
+        const frame = try testing.createFrame();
+        defer testing.test_session.closeAllPages();
+        try frame.document.injectBlank(frame);
+        frame.url = "https://app.example.test/";
+        frame.origin = "https://app.example.test";
+
+        frame.csp.inheritSandboxBlock();
+        syncCodeGen(frame);
+
+        try testing.expectEqual(@as(usize, 0), frame.csp.policies.items.len);
+        try expectJs(frame, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "(() => { try { new Function('return 2'); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "setTimeout('window.__st = 1', 0) === 0");
+        try testing.expectEqual(@as(usize, 3), frame.csp.violations().len);
+        for (frame.csp.violations()) |v| {
+            try testing.expectString("sandbox", v.directive);
+            try testing.expectString("sandbox", v.policy);
+        }
+    }
 }

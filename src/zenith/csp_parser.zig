@@ -24,6 +24,15 @@ pub fn parsePolicy(allocator: Allocator, raw_policy: []const u8, from_meta: bool
         const dir_name = trimmed[0..name_end];
         const value_part = if (name_end < trimmed.len) trimCspWhitespace(trimmed[name_end + 1 ..]) else "";
 
+        if (std.ascii.eqlIgnoreCase(dir_name, "sandbox")) {
+            // Per W3C CSP Level 3 §3.2 / §4.2.1: sandbox is ignored in <meta> and Report-Only.
+            if (from_meta or report_only) continue;
+            // Per W3C CSP Level 3 §2.2.1: duplicate directives in the same policy are ignored.
+            if (policy.sandbox_blocks_scripts != null) continue;
+            policy.sandbox_blocks_scripts = !sandboxAllowsScripts(value_part);
+            continue;
+        }
+
         const slot: ?*?SourceList = blk: {
             if (std.ascii.eqlIgnoreCase(dir_name, "default-src")) break :blk &policy.default_src;
             if (std.ascii.eqlIgnoreCase(dir_name, "script-src")) break :blk &policy.script_src;
@@ -45,6 +54,18 @@ pub fn parsePolicy(allocator: Allocator, raw_policy: []const u8, from_meta: bool
     }
 
     return policy;
+}
+
+fn sandboxAllowsScripts(raw_value: []const u8) bool {
+    var pos: usize = 0;
+    while (pos < raw_value.len) {
+        while (pos < raw_value.len and isCspWhitespace(raw_value[pos])) : (pos += 1) {}
+        if (pos >= raw_value.len) break;
+        const start = pos;
+        while (pos < raw_value.len and !isCspWhitespace(raw_value[pos])) : (pos += 1) {}
+        if (std.ascii.eqlIgnoreCase(raw_value[start..pos], "allow-scripts")) return true;
+    }
+    return false;
 }
 
 fn parseSourceList(allocator: Allocator, raw_value: []const u8) !SourceList {

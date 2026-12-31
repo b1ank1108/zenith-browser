@@ -90,6 +90,11 @@ pub fn onResponseHeaders(frame: *Frame) void {
                 frame.csp.addHeader(hdr.value, false, true) catch {};
             }
         }
+        if (frame.parent) |parent| {
+            if (parent.csp.sandboxBlocksScripts()) {
+                frame.csp.inheritSandboxBlock();
+            }
+        }
     }
     runInitScripts(frame);
     if (frame.csp.enabled or frame._session.sink_observer != null) {
@@ -579,4 +584,398 @@ test "zenith.frame_hooks: init_scripts, verify synthetic events, and javascript 
     try runCheckedJavascriptUrl(frame, "  JaVaScRiPt:window.__jsAllowed = 42", false);
     try testing.test_browser.runMacrotasks();
     try expectJs(frame, "window.__jsAllowed === 42");
+}
+
+const SandboxCounters = struct {
+    sandbox_ext: std.atomic.Value(usize) = .init(0),
+    sandbox_dyn: std.atomic.Value(usize) = .init(0),
+    ok_script: std.atomic.Value(usize) = .init(0),
+    child_ext: std.atomic.Value(usize) = .init(0),
+
+    fn reset(self: *SandboxCounters) void {
+        self.sandbox_ext.store(0, .release);
+        self.sandbox_dyn.store(0, .release);
+        self.ok_script.store(0, .release);
+        self.child_ext.store(0, .release);
+    }
+};
+
+var sandbox_counters: SandboxCounters = .{};
+
+fn sandboxHttpHandler(req: *std.http.Server.Request) anyerror!void {
+    const target = req.head.target;
+    if (std.mem.eql(u8, target, "/sandbox-ext.js")) {
+        _ = sandbox_counters.sandbox_ext.fetchAdd(1, .acq_rel);
+        return req.respond("window.__ext = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/sandbox-dyn.js")) {
+        _ = sandbox_counters.sandbox_dyn.fetchAdd(1, .acq_rel);
+        return req.respond("export const ok = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/ok.js")) {
+        _ = sandbox_counters.ok_script.fetchAdd(1, .acq_rel);
+        return req.respond("window.__ok = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/child-ext.js")) {
+        _ = sandbox_counters.child_ext.fetchAdd(1, .acq_rel);
+        return req.respond("window.__childExt = 1;", .{
+            .extra_headers = &.{.{ .name = "Content-Type", .value = "application/javascript" }},
+        });
+    }
+    if (std.mem.eql(u8, target, "/sandbox-all")) {
+        return req.respond(
+            "<!doctype html><html><head><script src=\"/sandbox-ext.js\"></script></head><body>" ++
+                "<script>window.__inline = 1;</script>" ++
+                "<div id=\"btn\" onclick=\"window.__onclick = 1\"></div>" ++
+                "<svg onload=\"window.__svg = 1\"></svg>" ++
+                "<img src=\"broken.png\" onerror=\"window.__img = 1\">" ++
+                "<iframe id=\"jsframe\" src=\"javascript:window.__jsFrame = 1\"></iframe>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "sandbox; script-src * 'unsafe-inline' 'unsafe-eval'" },
+                },
+            },
+        );
+    }
+    if (std.mem.eql(u8, target, "/sandbox-allow")) {
+        return req.respond(
+            "<!doctype html><html><head><script src=\"/ok.js\"></script></head><body>" ++
+                "<script>window.__inlineBlocked = 1;</script>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "sandbox allow-scripts; script-src 'self'" },
+                },
+            },
+        );
+    }
+    if (std.mem.eql(u8, target, "/meta-sandbox")) {
+        return req.respond(
+            "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"sandbox\"></head><body>" ++
+                "<script>window.__metaInline = 1;</script><svg onload=\"window.__metaSvg = 1\"></svg>" ++
+                "</body></html>",
+            .{ .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }} },
+        );
+    }
+    if (std.mem.eql(u8, target, "/ro-sandbox")) {
+        return req.respond(
+            "<!doctype html><html><body>" ++
+                "<script>window.__roInline = 1;</script><svg onload=\"window.__roSvg = 1\"></svg>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy-Report-Only", .value = "sandbox" },
+                },
+            },
+        );
+    }
+    if (std.mem.eql(u8, target, "/sandbox-parent")) {
+        return req.respond(
+            "<!doctype html><html><body>" ++
+                "<iframe id=\"blank\"></iframe>" ++
+                "<iframe id=\"srcdoc\" srcdoc=\"<script>window.__sd=1;</script><svg onload='window.__sdSvg=1'></svg>\"></iframe>" ++
+                "<iframe id=\"http-none\" src=\"/child-no-csp\"></iframe>" ++
+                "<iframe id=\"http-allow\" src=\"/child-allow-scripts\"></iframe>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "sandbox" },
+                },
+            },
+        );
+    }
+    if (std.mem.eql(u8, target, "/child-no-csp")) {
+        return req.respond(
+            "<!doctype html><html><head><script src=\"/child-ext.js\"></script></head><body>" ++
+                "<script>window.__c1 = 1;</script><svg onload=\"window.__c1Svg = 1\"></svg>" ++
+                "<iframe id=\"gc\" src=\"/grandchild\"></iframe>" ++
+                "</body></html>",
+            .{ .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }} },
+        );
+    }
+    if (std.mem.eql(u8, target, "/grandchild")) {
+        return req.respond(
+            "<!doctype html><html><head><script src=\"/child-ext.js\"></script></head><body>" ++
+                "<script>window.__gc = 1;</script><svg onload=\"window.__gcSvg = 1\"></svg>" ++
+                "</body></html>",
+            .{ .extra_headers = &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }} },
+        );
+    }
+    if (std.mem.eql(u8, target, "/child-allow-scripts")) {
+        return req.respond(
+            "<!doctype html><html><head><script src=\"/child-ext.js\"></script></head><body>" ++
+                "<script>window.__c2 = 1;</script><svg onload=\"window.__c2Svg = 1\"></svg>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "sandbox allow-scripts" },
+                },
+            },
+        );
+    }
+    if (std.mem.eql(u8, target, "/sandbox-scanner")) {
+        return req.respond(
+            "<!doctype html><html><head><title>SandboxedPage</title></head><body>" ++
+                "<script>window.__pageScript = 1;</script>" ++
+                "</body></html>",
+            .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+                    .{ .name = "Content-Security-Policy", .value = "sandbox" },
+                },
+            },
+        );
+    }
+    return req.respond("not found", .{ .status = .not_found });
+}
+
+const SandboxTestServer = struct {
+    http: TestHTTPServer,
+    thread: std.Thread,
+    port: u16,
+
+    fn start(self: *SandboxTestServer) !void {
+        sandbox_counters.reset();
+        self.http = TestHTTPServer.init(sandboxHttpHandler, 0);
+        var wg: lp.WaitGroup = .{};
+        wg.start();
+        self.thread = try std.Thread.spawn(.{}, TestHTTPServer.run, .{ &self.http, &wg });
+        wg.wait();
+        self.port = self.http.listener.?.socket.address.getPort();
+    }
+
+    fn stop(self: *SandboxTestServer) void {
+        self.http.stop();
+        self.thread.join();
+        self.http.deinit();
+    }
+
+    fn open(self: *const SandboxTestServer, path: []const u8) !Session.PageHandle {
+        var url_buf: [128]u8 = undefined;
+        const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:{d}{s}", .{ self.port, path }, 0);
+        const page = try testing.test_session.createPage();
+        errdefer page.close();
+        try page.navigate(url, .{});
+        var runner = testing.test_session.runner(.{});
+        try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
+        return page;
+    }
+};
+
+fn hasViolationDirective(frame: *const Frame, directive: []const u8) bool {
+    for (frame.csp.violations()) |v| {
+        if (std.mem.eql(u8, v.directive, directive)) return true;
+    }
+    return false;
+}
+
+test "zenith.frame_hooks: HTTP CSP sandbox blocks all script vectors and external fetches while allow-scripts/meta/report-only behave per spec" {
+    const rpc_navigate = @import("rpc_navigate.zig");
+    var srv: SandboxTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_csp = session.csp_enforce;
+    const prev_resources = session.load_resources;
+    defer {
+        session.load_mode = prev_mode;
+        session.csp_enforce = prev_csp;
+        session.load_resources = prev_resources;
+    }
+
+    session.load_mode = .verify;
+    session.csp_enforce = true;
+    session.load_resources = prev_resources;
+    session.load_resources.iframe = true;
+
+    {
+        const page = try srv.open("/sandbox-all");
+        defer page.close();
+        const frame = page.frame().?;
+
+        try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_ext.load(.acquire));
+        try expectJs(frame,
+            \\window.__ext === undefined &&
+            \\window.__inline === undefined &&
+            \\window.__svg === undefined &&
+            \\window.__img === undefined
+        );
+
+        try expectJs(frame, "(() => { document.getElementById('btn').click(); return window.__onclick === undefined; })()");
+        try runCheckedJavascriptUrl(frame, "javascript:window.__jsUrl = 1", false);
+        try testing.test_browser.runMacrotasks();
+        try expectJs(frame, "window.__jsUrl === undefined");
+
+        try expectJs(frame, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "(() => { try { new Function('return 2')(); return false; } catch (e) { return e instanceof EvalError; } })()");
+        try expectJs(frame, "setTimeout('window.__st = 1', 0) === 0 && setInterval('window.__si = 1', 0) === 0");
+
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const imp = try rpc_navigate.evalInFrame(
+            arena.allocator(),
+            frame,
+            "import('/sandbox-dyn.js').then(() => 'loaded', () => 'rejected')",
+            2000,
+        );
+        try testing.expect(imp.ok);
+        try testing.expectString("\"rejected\"", imp.value_json);
+        try testing.expectEqual(@as(usize, 0), sandbox_counters.sandbox_dyn.load(.acquire));
+
+        try testing.expectEqual(@as(usize, 1), frame.child_frames.items.len);
+        const js_child = frame.child_frames.items[0];
+        try expectJs(js_child, "window.__jsFrame === undefined");
+        try testing.expect(hasViolationDirective(frame, "sandbox"));
+        try testing.expect(hasViolationDirective(js_child, "sandbox"));
+    }
+
+    {
+        const page = try srv.open("/sandbox-allow");
+        defer page.close();
+        const frame = page.frame().?;
+        try testing.expectEqual(@as(usize, 1), sandbox_counters.ok_script.load(.acquire));
+        try expectJs(frame, "window.__ok === 1 && window.__inlineBlocked === undefined");
+        try testing.expect(hasViolationDirective(frame, "script-src"));
+        try testing.expect(!hasViolationDirective(frame, "sandbox"));
+    }
+
+    {
+        const page = try srv.open("/meta-sandbox");
+        defer page.close();
+        const frame = page.frame().?;
+        try expectJs(frame, "window.__metaInline === 1 && window.__metaSvg === 1");
+        try testing.expectEqual(@as(usize, 0), frame.csp.violations().len);
+    }
+
+    {
+        const page = try srv.open("/ro-sandbox");
+        defer page.close();
+        const frame = page.frame().?;
+        try expectJs(frame, "window.__roInline === 1 && window.__roSvg === 1");
+        try testing.expectEqual(@as(usize, 0), frame.csp.violations().len);
+    }
+}
+
+test "zenith.frame_hooks: HTTP CSP sandbox inherits script blocking to about:blank, about:srcdoc, HTTP child, and grandchild iframes" {
+    var srv: SandboxTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_mode = session.load_mode;
+    const prev_csp = session.csp_enforce;
+    const prev_resources = session.load_resources;
+    defer {
+        session.load_mode = prev_mode;
+        session.csp_enforce = prev_csp;
+        session.load_resources = prev_resources;
+    }
+
+    session.load_mode = .verify;
+    session.csp_enforce = true;
+    session.load_resources = prev_resources;
+    session.load_resources.iframe = true;
+
+    const page = try srv.open("/sandbox-parent");
+    defer page.close();
+    const frame = page.frame().?;
+
+    try testing.expectEqual(@as(usize, 0), sandbox_counters.child_ext.load(.acquire));
+    try testing.expectEqual(@as(usize, 4), frame.child_frames.items.len);
+
+    var saw_blank = false;
+    var saw_srcdoc = false;
+    var saw_http_none = false;
+    var saw_http_allow = false;
+
+    for (frame.child_frames.items) |child| {
+        if (std.mem.eql(u8, child.url, "about:blank")) {
+            saw_blank = true;
+            try expectJs(child,
+                \\(() => {
+                \\  const s = document.createElement('script');
+                \\  s.textContent = 'window.__b = 1';
+                \\  document.body.appendChild(s);
+                \\  const d = document.createElement('div');
+                \\  d.setAttribute('onclick', 'window.__bAttr = 1');
+                \\  document.body.appendChild(d);
+                \\  d.click();
+                \\  return window.__b === undefined && window.__bAttr === undefined && setTimeout('1', 0) === 0;
+                \\})()
+            );
+            try expectJs(child, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+            try testing.expect(hasViolationDirective(child, "sandbox"));
+        } else if (std.mem.eql(u8, child.url, "about:srcdoc")) {
+            saw_srcdoc = true;
+            try expectJs(child, "window.__sd === undefined && window.__sdSvg === undefined");
+            try testing.expect(hasViolationDirective(child, "sandbox"));
+        } else if (std.mem.endsWith(u8, child.url, "/child-no-csp")) {
+            saw_http_none = true;
+            try expectJs(child, "window.__c1 === undefined && window.__c1Svg === undefined && window.__childExt === undefined");
+            try expectJs(child, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+            try expectJs(child, "setTimeout('1', 0) === 0");
+            try testing.expect(hasViolationDirective(child, "sandbox"));
+
+            try testing.expectEqual(@as(usize, 1), child.child_frames.items.len);
+            const gc = child.child_frames.items[0];
+            try expectJs(gc, "window.__gc === undefined && window.__gcSvg === undefined && window.__childExt === undefined");
+            try testing.expect(hasViolationDirective(gc, "sandbox"));
+        } else if (std.mem.endsWith(u8, child.url, "/child-allow-scripts")) {
+            saw_http_allow = true;
+            try expectJs(child, "window.__c2 === undefined && window.__c2Svg === undefined && window.__childExt === undefined");
+            try expectJs(child, "(() => { try { eval('1+1'); return false; } catch (e) { return e instanceof EvalError; } })()");
+            try testing.expect(hasViolationDirective(child, "sandbox"));
+        }
+    }
+
+    try testing.expect(saw_blank and saw_srcdoc and saw_http_none and saw_http_allow);
+}
+
+test "zenith.frame_hooks: scanner init_scripts and rpc_navigate.evalInFrame still execute on HTTP CSP sandbox page" {
+    const rpc_navigate = @import("rpc_navigate.zig");
+    var srv: SandboxTestServer = undefined;
+    try srv.start();
+    defer srv.stop();
+
+    const session = testing.test_session;
+    const prev_csp = session.csp_enforce;
+    const prev_init = session.zenith_init_scripts;
+    defer {
+        session.csp_enforce = prev_csp;
+        session.zenith_init_scripts = prev_init;
+    }
+
+    const init_scripts = [_][]const u8{"window.__scannerInit = 'ready';"};
+    session.csp_enforce = true;
+    session.zenith_init_scripts = &init_scripts;
+
+    const page = try srv.open("/sandbox-scanner");
+    defer page.close();
+    const frame = page.frame().?;
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const outcome = try rpc_navigate.evalInFrame(
+        arena.allocator(),
+        frame,
+        "({ init: window.__scannerInit, page: window.__pageScript || 0, title: document.title })",
+        2000,
+    );
+    try testing.expect(outcome.ok);
+    try testing.expectString("{\"init\":\"ready\",\"page\":0,\"title\":\"SandboxedPage\"}", outcome.value_json);
+    try testing.expect(hasViolationDirective(frame, "sandbox"));
 }

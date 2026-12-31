@@ -158,6 +158,7 @@ pub const Policy = struct {
     script_src_attr: ?SourceList = null,
     base_uri: ?SourceList = null,
     frame_ancestors: ?SourceList = null,
+    sandbox_blocks_scripts: ?bool = null,
 
     pub fn deinit(self: *Policy, allocator: Allocator) void {
         allocator.free(self.raw);
@@ -199,6 +200,7 @@ pub const Policy = struct {
 pub const CspState = struct {
     allocator: Allocator,
     enabled: bool = true,
+    inherited_sandbox_blocks_scripts: bool = false,
     policies: std.ArrayList(Policy) = .empty,
     raw_policies: std.ArrayList([]const u8) = .empty,
     violation_list: std.ArrayList(Violation) = .empty,
@@ -217,6 +219,7 @@ pub const CspState = struct {
     }
 
     pub fn reset(self: *CspState) void {
+        self.inherited_sandbox_blocks_scripts = false;
         for (self.policies.items) |*p| p.deinit(self.allocator);
         self.policies.clearRetainingCapacity();
 
@@ -246,6 +249,23 @@ pub const CspState = struct {
         return false;
     }
 
+    pub fn inheritSandboxBlock(self: *CspState) void {
+        self.inherited_sandbox_blocks_scripts = true;
+    }
+
+    pub fn sandboxBlocksScripts(self: *const CspState) bool {
+        return self.sandboxBlockPolicyRaw() != null;
+    }
+
+    fn sandboxBlockPolicyRaw(self: *const CspState) ?[]const u8 {
+        if (!self.enabled) return null;
+        for (self.policies.items) |p| {
+            if (!p.report_only and p.sandbox_blocks_scripts == true) return p.raw;
+        }
+        if (self.inherited_sandbox_blocks_scripts) return "sandbox";
+        return null;
+    }
+
     /// Inherits a creator browsing context's policy container (W3C CSP Level 3 §7.2)
     /// into an `about:blank`, `about:srcdoc`, `blob:`, or `javascript:` document.
     /// Existing violations on `self` remain independent from `parent`.
@@ -253,6 +273,7 @@ pub const CspState = struct {
         self.reset();
         self.enabled = parent.enabled;
         if (!parent.enabled) return;
+        self.inherited_sandbox_blocks_scripts = parent.sandboxBlocksScripts();
 
         for (parent.raw_policies.items) |raw| {
             if (self.raw_policies.items.len >= MAX_POLICIES) break;
@@ -315,6 +336,12 @@ pub const CspState = struct {
         if (!self.enabled) return true;
 
         const is_external = if (script_url) |u| u.len > 0 else false;
+        if (self.sandboxBlockPolicyRaw()) |raw| {
+            const blocked_uri = if (is_external) script_url.? else "inline";
+            const sample = if (is_external) "" else (inline_source orelse "");
+            self.recordViolation("sandbox", blocked_uri, sample, raw, false);
+            return false;
+        }
         var allowed = true;
 
         for (self.policies.items) |*policy| {
@@ -367,6 +394,11 @@ pub const CspState = struct {
         _ = doc_origin;
         if (!self.enabled) return true;
 
+        if (self.sandboxBlockPolicyRaw()) |raw| {
+            self.recordViolation("sandbox", "inline", attr_source, raw, false);
+            return false;
+        }
+
         var allowed = true;
         for (self.policies.items) |*policy| {
             const eff = policy.effectiveScriptAttr() orelse continue;
@@ -401,6 +433,10 @@ pub const CspState = struct {
         if (!self.enabled) return true;
 
         const js_body = parser.extractJavaScriptUrlBody(raw_url) orelse return true;
+        if (self.sandboxBlockPolicyRaw()) |raw| {
+            self.recordViolation("sandbox", "javascript:", js_body, raw, false);
+            return false;
+        }
 
         var allowed = true;
         for (self.policies.items) |*policy| {
@@ -429,6 +465,13 @@ pub const CspState = struct {
     pub fn allowEval(self: *CspState, record_violation: bool, sample: []const u8) bool {
         if (!self.enabled) return true;
 
+        if (self.sandboxBlockPolicyRaw()) |raw| {
+            if (record_violation) {
+                self.recordViolation("sandbox", "eval", sample, raw, false);
+            }
+            return false;
+        }
+
         var allowed = true;
         for (self.policies.items) |*policy| {
             const eff = policy.effectiveEval() orelse continue;
@@ -451,6 +494,7 @@ pub const CspState = struct {
     /// Side-effect-free query used to synchronize V8's `Context::AllowCodeGenerationFromStrings`.
     pub fn shouldAllowV8CodeGen(self: *const CspState) bool {
         if (!self.enabled) return true;
+        if (self.sandboxBlocksScripts()) return false;
 
         for (self.policies.items) |*policy| {
             if (policy.report_only) continue;
@@ -1141,4 +1185,209 @@ test "zenith.csp: 19. inheritFrom clones enforced and report-only policies with 
     try child.inheritFrom(&parent);
     try testing.expect(!child.enabled);
     try testing.expect(child.checkJavaScriptURL(origin, "javascript:3"));
+}
+
+test "zenith.csp: 20. HTTP sandbox blocks all script vectors regardless of script-src allowlists" {
+    const origin = "https://app.example.com";
+    const inline_code = "window.__ok = 1;";
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(inline_code, &digest, .{});
+    var b64: [std.base64.standard.Encoder.calcSize(32)]u8 = undefined;
+    const encoded = std.base64.standard.Encoder.encode(&b64, &digest);
+
+    const policy_hdr = try std.fmt.allocPrint(
+        testing.allocator,
+        "script-src * 'unsafe-inline' 'unsafe-eval' 'unsafe-hashes' 'strict-dynamic' 'nonce-abc' 'sha256-{s}'; script-src-elem * 'unsafe-inline'; script-src-attr 'unsafe-inline' 'unsafe-hashes'; sandbox",
+        .{encoded},
+    );
+    defer testing.allocator.free(policy_hdr);
+
+    var csp = CspState.init(testing.allocator);
+    defer csp.deinit();
+    try csp.addHeader(policy_hdr, false, false);
+
+    try testing.expect(!csp.checkScriptElem(origin, "https://app.example.com/a.js", "abc", null, false, true));
+    try testing.expect(!csp.checkScriptElem(origin, null, "abc", inline_code, true, false));
+    try testing.expect(!csp.checkScriptAttr(origin, inline_code));
+    try testing.expect(!csp.checkJavaScriptURL(origin, "javascript:alert(1)"));
+    try testing.expect(csp.checkJavaScriptURL(origin, "https://app.example.com/page"));
+    try testing.expect(!csp.allowEval(true, "1+1"));
+    try testing.expect(!csp.allowEval(false, "silent"));
+    try testing.expect(!csp.shouldAllowV8CodeGen());
+
+    try testing.expect(csp.checkBaseUri(origin, "https://other.example.org/"));
+    try testing.expect(csp.checkFrameAncestors(origin, "https://other.example.org"));
+
+    const vs = csp.violations();
+    try testing.expectEqual(@as(usize, 5), vs.len);
+    for (vs) |v| {
+        try testing.expectEqualStrings("sandbox", v.directive);
+        try testing.expectEqualStrings(policy_hdr, v.policy);
+        try testing.expect(!v.report_only);
+    }
+    try testing.expectEqualStrings("https://app.example.com/a.js", vs[0].blocked_uri);
+    try testing.expectEqualStrings("inline", vs[1].blocked_uri);
+    try testing.expectEqualStrings(inline_code, vs[1].sample);
+    try testing.expectEqualStrings("inline", vs[2].blocked_uri);
+    try testing.expectEqualStrings("javascript:", vs[3].blocked_uri);
+    try testing.expectEqualStrings("eval", vs[4].blocked_uri);
+
+    inline for (.{
+        "SandBox allow-forms",
+        "SANDBOX\tallow-same-origin\r\nallow-popups",
+        "sandbox allow-scripts-extra",
+        "sandbox 'allow-scripts'",
+    }) |hdr| {
+        var c = CspState.init(testing.allocator);
+        defer c.deinit();
+        try c.addHeader(hdr, false, false);
+        try testing.expect(!c.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(!c.shouldAllowV8CodeGen());
+        try testing.expectEqualStrings("sandbox", c.violations()[0].directive);
+    }
+
+    csp.enabled = false;
+    try testing.expect(csp.checkScriptElem(origin, "/a.js", null, null, true, false));
+    try testing.expect(csp.allowEval(true, "1+1"));
+    try testing.expect(csp.shouldAllowV8CodeGen());
+}
+
+test "zenith.csp: 21. sandbox duplicate-directive precedence, multi-policy intersection, allow-scripts, meta, and report-only" {
+    const origin = "https://app.example.com";
+
+    // Duplicate sandbox in same policy: first wins per W3C CSP Level 3 §2.2.1.
+    {
+        var c_block = CspState.init(testing.allocator);
+        defer c_block.deinit();
+        try c_block.addHeader("sandbox; sandbox allow-scripts", false, false);
+        try testing.expect(!c_block.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(!c_block.shouldAllowV8CodeGen());
+
+        var c_allow = CspState.init(testing.allocator);
+        defer c_allow.deinit();
+        try c_allow.addHeader("sandbox allow-scripts; sandbox", false, false);
+        try testing.expect(c_allow.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(c_allow.shouldAllowV8CodeGen());
+    }
+
+    const HeaderPair = struct { []const u8, ?[]const u8 };
+    for ([_]HeaderPair{
+        .{ "sandbox allow-scripts, sandbox", null },
+        .{ "sandbox, sandbox allow-scripts", null },
+        .{ "sandbox allow-scripts", "sandbox" },
+        .{ "sandbox allow-forms", "sandbox allow-scripts" },
+    }) |pair| {
+        var c = CspState.init(testing.allocator);
+        defer c.deinit();
+        try c.addHeader(pair[0], false, false);
+        if (pair[1]) |h2| try c.addHeader(h2, false, false);
+        try testing.expect(!c.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(!c.shouldAllowV8CodeGen());
+        try testing.expectEqualStrings("sandbox", c.violations()[0].directive);
+    }
+
+    {
+        var c = CspState.init(testing.allocator);
+        defer c.deinit();
+        try c.addHeader("SANDBOX\tallow-forms\r\nALLOW-SCRIPTS; script-src 'self'", false, false);
+        try testing.expect(c.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(!c.checkScriptElem(origin, null, null, "alert(1)", true, false));
+        try testing.expect(!c.checkScriptAttr(origin, "alert(1)"));
+        try testing.expect(!c.allowEval(true, "1+1"));
+        try testing.expectEqual(@as(usize, 3), c.violations().len);
+        for (c.violations()) |v| {
+            try testing.expectEqualStrings("script-src", v.directive);
+        }
+    }
+
+    // <meta> and Report-Only ignore sandbox per W3C CSP Level 3 §3.2 / §4.2.1.
+    {
+        var c_meta = CspState.init(testing.allocator);
+        defer c_meta.deinit();
+        try c_meta.addHeader("sandbox", true, false);
+        try testing.expect(c_meta.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(c_meta.checkScriptAttr(origin, "alert(1)"));
+        try testing.expect(c_meta.checkJavaScriptURL(origin, "javascript:1"));
+        try testing.expect(c_meta.allowEval(true, "1+1"));
+        try testing.expect(c_meta.shouldAllowV8CodeGen());
+        try testing.expectEqual(@as(usize, 0), c_meta.violations().len);
+
+        var c_ro = CspState.init(testing.allocator);
+        defer c_ro.deinit();
+        try c_ro.addHeader("sandbox; script-src 'none'", false, true);
+        try testing.expect(c_ro.checkScriptElem(origin, "/a.js", null, null, true, false));
+        try testing.expect(c_ro.shouldAllowV8CodeGen());
+        try testing.expectEqual(@as(usize, 1), c_ro.violations().len);
+        try testing.expectEqualStrings("script-src", c_ro.violations()[0].directive);
+        try testing.expect(c_ro.violations()[0].report_only);
+    }
+}
+
+test "zenith.csp: 22. sandbox propagates across inheritFrom and clears on reset" {
+    const origin = "https://app.example.com";
+
+    var parent = CspState.init(testing.allocator);
+    defer parent.deinit();
+    try parent.addHeader("sandbox", false, false);
+
+    var child = CspState.init(testing.allocator);
+    defer child.deinit();
+    try child.inheritFrom(&parent);
+
+    try testing.expect(!child.checkScriptElem(origin, "/a.js", null, null, true, false));
+    try testing.expect(!child.checkScriptAttr(origin, "alert(1)"));
+    try testing.expect(!child.checkJavaScriptURL(origin, "javascript:1"));
+    try testing.expect(!child.allowEval(true, "1+1"));
+    try testing.expect(!child.shouldAllowV8CodeGen());
+    try testing.expectEqual(@as(usize, 4), child.violations().len);
+    for (child.violations()) |v| {
+        try testing.expectEqualStrings("sandbox", v.directive);
+        try testing.expectEqualStrings("sandbox", v.policy);
+    }
+
+    child.reset();
+    try testing.expect(child.checkScriptElem(origin, "/a.js", null, null, true, false));
+    try testing.expect(child.shouldAllowV8CodeGen());
+
+    parent.enabled = false;
+    try child.inheritFrom(&parent);
+    try testing.expect(!child.enabled);
+    try testing.expect(child.checkScriptElem(origin, "/a.js", null, null, true, false));
+}
+
+test "zenith.csp: 23. inheritSandboxBlock enforces blocking without local policies, survives allow-scripts, propagates transitively, and clears on reset" {
+    const origin = "https://app.example.com";
+
+    var child = CspState.init(testing.allocator);
+    defer child.deinit();
+    try testing.expect(!child.sandboxBlocksScripts());
+
+    child.inheritSandboxBlock();
+    try testing.expect(child.sandboxBlocksScripts());
+    try testing.expect(!child.shouldAllowV8CodeGen());
+    try testing.expect(!child.checkScriptElem(origin, "/a.js", null, null, true, false));
+    try testing.expect(!child.allowEval(true, "1+1"));
+    try testing.expectEqual(@as(usize, 2), child.violations().len);
+    try testing.expectEqualStrings("sandbox", child.violations()[0].directive);
+    try testing.expectEqualStrings("sandbox", child.violations()[0].policy);
+
+    try child.addHeader("sandbox allow-scripts", false, false);
+    try testing.expect(child.sandboxBlocksScripts());
+    try testing.expect(!child.checkScriptElem(origin, "/b.js", null, null, true, false));
+
+    var grandchild = CspState.init(testing.allocator);
+    defer grandchild.deinit();
+    try grandchild.inheritFrom(&child);
+    try testing.expect(grandchild.sandboxBlocksScripts());
+    try testing.expect(!grandchild.checkScriptAttr(origin, "alert(1)"));
+    try testing.expectEqualStrings("sandbox", grandchild.violations()[0].directive);
+    try testing.expectEqualStrings("sandbox", grandchild.violations()[0].policy);
+
+    child.enabled = false;
+    try testing.expect(!child.sandboxBlocksScripts());
+    child.enabled = true;
+    child.reset();
+    try testing.expect(!child.sandboxBlocksScripts());
+    try testing.expect(child.shouldAllowV8CodeGen());
+    try testing.expect(child.checkScriptElem(origin, "/c.js", null, null, true, false));
 }
